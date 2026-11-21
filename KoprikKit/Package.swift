@@ -12,7 +12,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
     ],
     targets: [
-        .target(name: "KoprikKit"),
+        .target(name: "KoprikKit", resources: [.copy("Resources/koprik-fullscreen.exe")]),
         .executableTarget(
             name: "koprik",
             dependencies: [

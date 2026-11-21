@@ -67,6 +67,11 @@ public final class WineProcess: @unchecked Sendable {
                 var pending = ""
 
                 func drain() {
+                    // LogLimit cut the log below what was read: go on from its new end.
+                    var status = stat()
+                    if fstat(handle.fileDescriptor, &status) == 0, let offset = try? handle.offset(), offset > UInt64(status.st_size) {
+                        try? handle.seek(toOffset: UInt64(status.st_size))
+                    }
                     guard let data = try? handle.readToEnd(), !data.isEmpty else { return }
                     pending += String(decoding: data, as: UTF8.self)
                     while let newline = pending.firstIndex(of: "\n") {
@@ -161,14 +166,17 @@ public struct WineRunner: Sendable {
             throw KoprikError.wineBinaryNotFound(engine.wineRoot)
         }
         try manager.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !manager.fileExists(atPath: logURL.path) {
-            manager.createFile(atPath: logURL.path, contents: nil)
+        // Appending, so that LogLimit can cut the log while programs write to
+        // it: each write lands at the end of the file as it is then. With a
+        // shared offset instead, writes after a cut would leave a gap the size
+        // of everything dropped.
+        let log = open(logURL.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard log >= 0 else {
+            throw KoprikError.commandFailed(command: "open", status: errno, output: logURL.path)
         }
-        let log = try FileHandle(forWritingTo: logURL)
-        defer { try? log.close() }
-        try log.seekToEnd()
+        defer { close(log) }
         let header = "\n--- \(Date.now.formatted(.iso8601)) \(executable.lastPathComponent) \(arguments.joined(separator: " "))\n"
-        try log.write(contentsOf: Data(header.utf8))
+        _ = header.withCString { write(log, $0, strlen($0)) }
 
         var attributes = posix_spawnattr_t(nil as OpaquePointer?)
         posix_spawnattr_init(&attributes)
@@ -179,8 +187,8 @@ public struct WineRunner: Sendable {
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, log.fileDescriptor, 1)
-        posix_spawn_file_actions_adddup2(&actions, log.fileDescriptor, 2)
+        posix_spawn_file_actions_adddup2(&actions, log, 1)
+        posix_spawn_file_actions_adddup2(&actions, log, 2)
         if let workingDirectory {
             posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.path)
         }

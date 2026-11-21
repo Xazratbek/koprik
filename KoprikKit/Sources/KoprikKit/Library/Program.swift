@@ -79,6 +79,15 @@ public struct Program: Codable, Sendable, Equatable, Identifiable {
         return WindowsPath.hostURL(for: location, prefix: bottle.prefix)
     }
 
+    /// Drops control characters and arguments left empty by them. A NUL typed
+    /// into the arguments field was saved as `"\u{0}"` and reached Steam as an
+    /// empty `""` argument.
+    public static func meaningfulArguments(_ arguments: [String]) -> [String] {
+        arguments
+            .map { String($0.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }) }
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
     public static func identifier(forExecutableAt location: String) -> String {
         let digest = SHA256.hash(data: Data(location.lowercased().utf8))
         return "exe-" + digest.prefix(8).map { String(format: "%02x", $0) }.joined()
@@ -176,6 +185,11 @@ public actor ProgramStore {
         return files
             .filter { $0.pathExtension == "json" }
             .compactMap { try? JSONFile.read(Program.self, from: $0) }
+            .map { program in
+                var program = program
+                program.arguments = Program.meaningfulArguments(program.arguments)
+                return program
+            }
     }
 
     private static func file(for id: String, in bottle: Bottle) -> URL {

@@ -61,7 +61,10 @@ public struct ShellLink: Sendable, Equatable {
             offset = start + length
             guard start + length <= data.count else { return nil }
             let bytes = data.subdata(in: (data.startIndex + start)..<(data.startIndex + start + length))
-            return isUnicode ? String(data: bytes, encoding: .utf16LittleEndian) : String(data: bytes, encoding: .windowsCP1252)
+            let string = isUnicode ? String(data: bytes, encoding: .utf16LittleEndian) : String(data: bytes, encoding: .windowsCP1252)
+            // Some writers count the terminating NUL: Steam's own shortcut stores
+            // its empty arguments as "\0", which reached Steam as an empty "" argument.
+            return string?.trimmingCharacters(in: CharacterSet(charactersIn: "\0"))
         }
         description = nextString(0x04)
         let relativePath = nextString(0x08)

@@ -11,6 +11,11 @@ public enum WineEnvironment {
         "WINEDLLOVERRIDES", "WINEDEBUG", "WINEESYNC", "WINEMSYNC", "WINEFSYNC",
         "DXVK_HUD", "DXVK_ASYNC", "MTL_HUD_ENABLED", "ROSETTA_ADVERTISE_AVX", "D3DM_SUPPORT_DXR",
         "WINED3DMETAL", "MTL_DEBUG_LAYER", "DXMT_CONFIG", "DXMT_METALFX_SPATIAL_SWAPCHAIN", "DXVK_CONFIG_FILE",
+        "D3DM_ENABLE_METALFX", "DXMT_ENABLE_NVEXT",
+        // Windows reads it as "do not search the current folder for programs".
+        // Some terminals and agent tools export it; inherited, it makes Wine
+        // miss helpers started by bare name, like a repack's `xtool.exe` (B40).
+        "NoDefaultCurrentDirectoryInExePath",
     ]
 
     public static func build(
@@ -46,7 +51,22 @@ public enum WineEnvironment {
             environment["WINEESYNC"] = "1"
         }
 
-        var overrides = backendOverrides(for: settings.backend ?? .auto)
+        let backend = settings.backend ?? .auto
+        // DLSS on MetalFX: the backend stands in for an NVIDIA GPU (see `DLSS`).
+        // The launcher only sets `dlss` when the backend can take it.
+        let dlss = settings.dlss == true
+        var overrides = backendOverrides(for: backend)
+        let nvidiaOverrides = dlss ? DLSS.dllOverrides(for: backend) : [:]
+        if nvidiaOverrides.isEmpty {
+            // No DLSS, no NVAPI, as on a PC without an NVIDIA card. The copies
+            // at hand misbehave on their own: Apple's (once its Unix half is
+            // linked) claims an RTX 4090 while D3DMetal reports an AMD GPU,
+            // and DXMT's crashed a test program on a null call when its
+            // extensions were off.
+            overrides["nvapi64"] = "d"
+        } else {
+            overrides.merge(nvidiaOverrides) { current, _ in current }
+        }
         // Wine's powershell.exe is a stub that does nothing and exits 0. The
         // installers electron-builder makes (Notion, Discord, Slack, ...) ask
         // PowerShell whether the app is running; the stub's 0 means "yes", so
@@ -59,7 +79,7 @@ public enum WineEnvironment {
             environment["WINEDLLOVERRIDES"] = dllOverridesString(overrides)
         }
 
-        switch settings.backend ?? .auto {
+        switch backend {
         case .wined3d:
             // Keeps a D3DMetal-enabled engine on Wine's own Direct3D.
             environment["WINED3DMETAL"] = "0"
@@ -75,11 +95,15 @@ public enum WineEnvironment {
         if let rate = settings.maxFrameRate, rate > 0 {
             dxmtConfig.append("d3d11.preferredMaxFrameRate = \(rate)")
         }
-        if let factor = settings.metalFXUpscale, factor > 1 {
+        // With DLSS the game already renders small and MetalFX's temporal
+        // scaler brings it to full size; the spatial scaler on top would
+        // shrink that output again and blur it, so DLSS wins.
+        if let factor = settings.metalFXUpscale, factor > 1, !(dlss && backend == .dxmt) {
             dxmtConfig.append("d3d11.metalSpatialUpscaleFactor = \(factor)")
             environment["DXMT_METALFX_SPATIAL_SWAPCHAIN"] = "1"
         }
         if !dxmtConfig.isEmpty { environment["DXMT_CONFIG"] = dxmtConfig.joined(separator: ";") }
+        if dlss { environment.merge(DLSS.environment(for: backend)) { _, new in new } }
 
         if settings.metalHUD == true { environment["MTL_HUD_ENABLED"] = "1" }
         if let hud = settings.dxvkHUD?.environmentValue { environment["DXVK_HUD"] = hud }

@@ -68,6 +68,11 @@ public struct LaunchSettings: Codable, Sendable, Equatable {
     /// DXMT only: render at 1/factor of the window size and let MetalFX
     /// upscale, for example 1.5 or 2. Raises frame rate in GPU-bound games.
     public var metalFXUpscale: Double?
+    /// Hand the game's own DLSS to Apple's MetalFX, as CrossOver's "Enable
+    /// DLSS powered by MetalFX" does. Works on D3DMetal (Direct3D 11 and 12)
+    /// and DXMT (Direct3D 11), and only when DLSS is switched on in the
+    /// game's menu. See `DLSS` and docs/DLSS.md.
+    public var dlss: Bool?
     /// Locale the program sees, such as "ru_RU" or "ja_JP". It sets the
     /// Windows ANSI code page, so programs that are not Unicode (many older
     /// installers and games) show Cyrillic or Japanese text instead of
@@ -86,6 +91,7 @@ public struct LaunchSettings: Codable, Sendable, Equatable {
         dllOverrides: [String: String]? = nil,
         maxFrameRate: Int? = nil,
         metalFXUpscale: Double? = nil,
+        dlss: Bool? = nil,
         language: String? = nil
     ) {
         self.backend = backend
@@ -99,6 +105,7 @@ public struct LaunchSettings: Codable, Sendable, Equatable {
         self.dllOverrides = dllOverrides
         self.maxFrameRate = maxFrameRate
         self.metalFXUpscale = metalFXUpscale
+        self.dlss = dlss
         self.language = language
     }
 
@@ -117,6 +124,7 @@ public struct LaunchSettings: Codable, Sendable, Equatable {
             dllOverrides: Self.merge(dllOverrides, other.dllOverrides),
             maxFrameRate: other.maxFrameRate ?? maxFrameRate,
             metalFXUpscale: other.metalFXUpscale ?? metalFXUpscale,
+            dlss: other.dlss ?? dlss,
             language: other.language ?? language
         )
     }

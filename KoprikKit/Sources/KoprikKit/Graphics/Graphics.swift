@@ -5,6 +5,10 @@ public struct GraphicsCapabilities: Sendable, Equatable {
     public var dxmt: Bool
     public var dxvk: Bool
     public var d3dmetal: Bool
+    /// D3DMetal can take DLSS: the toolkit brought Apple's `nvngx-on-metalfx.dll`.
+    public var d3dmetalDLSS: Bool = false
+    /// DXMT can take DLSS: it ships `nvngx.dll` and `nvapi64.dll`.
+    public var dxmtDLSS: Bool = false
 
     public func supports(_ backend: GraphicsBackend) -> Bool {
         switch backend {
@@ -37,8 +41,17 @@ public struct GraphicsDecision: Sendable, Equatable {
 /// Both DXMT and DXVK use the file names `d3d11.dll` and `d3d10core.dll`, so
 /// a bottle holds one of them at a time; `prepare` swaps them before a launch.
 public enum Graphics {
-    /// Every file name a backend may place in the bottle.
-    static let managedNames = ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll", "d3d10.dll", "winemetal.dll", "nvapi64.dll", "nvngx.dll"]
+    /// Every file name a backend may place in the bottle. NGX's core library
+    /// (`DLSS.coreNames`) is placed separately, and only when DLSS is on.
+    static let managedNames = ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll", "d3d10.dll", "winemetal.dll", "nvapi64.dll"]
+
+    /// DXMT's NVIDIA libraries carry Wine's builtin marker, so Wine would
+    /// load whatever `nvapi64.dll` the engine has instead of the copy in
+    /// system32: on an engine with the Game Porting Toolkit that is Apple's,
+    /// which does not work with DXMT. Placed without the marker they load as
+    /// the ordinary Windows DLLs they are. (winemetal keeps its marker on
+    /// purpose: the engine's own copy is the one that matches its Unix half.)
+    static let unmarkedFromDXMT: Set<String> = ["nvapi64.dll", "nvngx.dll", "_nvngx.dll"]
 
     private static func componentDirectory(_ name: String, in engine: Engine) -> URL {
         engine.wineRoot.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
@@ -56,11 +69,17 @@ public enum Graphics {
             manager.fileExists(atPath: componentDirectory(component, in: engine).appending(path: "x64/d3d11.dll").path)
         }
         let external = engine.wineRoot.appending(path: "lib/external", directoryHint: .isDirectory)
+        let d3dmetal = manager.fileExists(atPath: external.appending(path: "libd3dshared.dylib").path)
+            && manager.fileExists(atPath: external.appending(path: "D3DMetal.framework").path)
+        let dxmtPayload = componentDirectory("DXMT", in: engine).appending(path: "x64", directoryHint: .isDirectory)
         return GraphicsCapabilities(
             dxmt: has("DXMT"),
             dxvk: has("DXVK"),
-            d3dmetal: manager.fileExists(atPath: external.appending(path: "libd3dshared.dylib").path)
-                && manager.fileExists(atPath: external.appending(path: "D3DMetal.framework").path)
+            d3dmetal: d3dmetal,
+            d3dmetalDLSS: d3dmetal && manager.fileExists(atPath: GPTKImporter.windowsDirectory(of: engine).appending(path: DLSS.appleCoreName).path),
+            dxmtDLSS: has("DXMT")
+                && manager.fileExists(atPath: dxmtPayload.appending(path: "nvngx.dll").path)
+                && manager.fileExists(atPath: dxmtPayload.appending(path: "nvapi64.dll").path)
         )
     }
 
@@ -135,8 +154,15 @@ public enum Graphics {
     /// of every managed file the backend does not provide.
     ///
     /// Files are only rewritten when their content differs, so repeated
-    /// launches cost a few stat calls.
-    public static func prepare(_ backend: GraphicsBackend, engine: Engine, prefix: URL) throws {
+    /// launches cost a few stat calls. With `dlss` the backend's NGX library
+    /// goes into system32 as well (`prepareDLSS`); without it any copy there
+    /// is removed.
+    public static func prepare(_ backend: GraphicsBackend, engine: Engine, prefix: URL, dlss: Bool = false) throws {
+        try prepareDirect3D(backend, engine: engine, prefix: prefix)
+        try prepareDLSS(dlss ? backend : nil, engine: engine, prefix: prefix)
+    }
+
+    private static func prepareDirect3D(_ backend: GraphicsBackend, engine: Engine, prefix: URL) throws {
         let component: URL? = switch backend {
         case .dxmt: componentDirectory("DXMT", in: engine)
         case .dxvk: componentDirectory("DXVK", in: engine)
@@ -155,13 +181,51 @@ public enum Graphics {
                 let fromEngine = builtinDLL(name, architecture: target.builtin, engine: engine, backend: backend)
 
                 if let fromBackend, manager.fileExists(atPath: fromBackend.path) {
-                    try install(fromBackend, at: destination)
+                    try install(fromBackend, at: destination, removingBuiltinMarker: backend == .dxmt && unmarkedFromDXMT.contains(name))
                 } else if manager.fileExists(atPath: fromEngine.path) {
                     try install(fromEngine, at: destination)
                 } else if manager.fileExists(atPath: destination.path) {
                     // A leftover from another backend with no builtin counterpart.
                     try manager.removeItem(at: destination)
                 }
+            }
+        }
+    }
+
+    /// Puts NGX's core library for `backend` into system32 under both names
+    /// NGX loads it by, or removes them when `backend` is `nil` (DLSS off) or
+    /// has none. DLSS is 64-bit only, so syswow64 never keeps a copy.
+    ///
+    /// - D3DMetal: the engine's builtin `nvngx.dll`, which
+    ///   `GPTKImporter.installDLSS` made from Apple's `nvngx-on-metalfx.dll`.
+    ///   It keeps the builtin marker, so Wine loads it from the engine
+    ///   together with its Unix half.
+    /// - DXMT: its own `nvngx.dll`, without the marker.
+    ///
+    /// Adding these files never disturbs other programs of a running bottle,
+    /// so the launcher calls this even when the rest of system32 must stay.
+    public static func prepareDLSS(_ backend: GraphicsBackend?, engine: Engine, prefix: URL) throws {
+        let manager = FileManager.default
+        let windows = prefix.appending(path: "drive_c/windows", directoryHint: .isDirectory)
+        let system32 = windows.appending(path: "system32", directoryHint: .isDirectory)
+        let syswow64 = windows.appending(path: "syswow64", directoryHint: .isDirectory)
+        for name in DLSS.coreNames {
+            let leftover = syswow64.appending(path: name)
+            if manager.fileExists(atPath: leftover.path) { try manager.removeItem(at: leftover) }
+        }
+        guard manager.fileExists(atPath: system32.path) else { return }
+
+        for name in DLSS.coreNames {
+            let destination = system32.appending(path: name)
+            let source: URL? = switch backend {
+            case .d3dmetal: GPTKImporter.windowsDirectory(of: engine).appending(path: name)
+            case .dxmt: componentDirectory("DXMT", in: engine).appending(path: "x64/nvngx.dll")
+            case .dxvk, .wined3d, .auto, nil: nil
+            }
+            if let source, manager.fileExists(atPath: source.path) {
+                try install(source, at: destination, removingBuiltinMarker: backend == .dxmt)
+            } else if manager.fileExists(atPath: destination.path) {
+                try manager.removeItem(at: destination)
             }
         }
     }
@@ -183,18 +247,23 @@ public enum Graphics {
     /// system32, so Wine's originals have to lose it to be used as placed.
     static let builtinMarker = Data("Wine builtin DLL".utf8)
 
-    private static func install(_ source: URL, at destination: URL) throws {
+    static func install(_ source: URL, at destination: URL, removingBuiltinMarker: Bool = false) throws {
         let manager = FileManager.default
         var data = try Data(contentsOf: source)
         let fromOriginals = source.deletingLastPathComponent().lastPathComponent == GPTKImporter.backupFolderName
-        if fromOriginals, data.count > 0x50, data.subdata(in: 0x40..<0x50) == builtinMarker {
-            data.replaceSubrange(0x40..<0x50, with: Data(count: 16))
-        }
+        if fromOriginals || removingBuiltinMarker { data = withoutBuiltinMarker(data) }
         if manager.fileExists(atPath: destination.path) {
             if (try? Data(contentsOf: destination)) == data { return }
             try manager.removeItem(at: destination)
         }
         try data.write(to: destination)
+    }
+
+    static func withoutBuiltinMarker(_ data: Data) -> Data {
+        guard data.count > 0x50, data.subdata(in: 0x40..<0x50) == builtinMarker else { return data }
+        var data = data
+        data.replaceSubrange(0x40..<0x50, with: Data(count: 16))
+        return data
     }
 
     /// DLL overrides for a backend on an engine where Apple's D3DMetal has
@@ -234,7 +303,11 @@ extension Graphics {
     /// Puts a backend's DLLs next to a program, for when the bottle's shared
     /// `system32` has to stay on another backend. Files the program ships
     /// itself are never replaced.
-    public static func prepareLocal(_ backend: GraphicsBackend, engine: Engine, directory: URL) throws {
+    ///
+    /// With `dlss` on DXMT its `nvapi64.dll` goes there too: the copy in
+    /// system32 belongs to the other backend (Apple's builtin, when the Game
+    /// Porting Toolkit is imported) and would answer the game's NVAPI calls.
+    public static func prepareLocal(_ backend: GraphicsBackend, engine: Engine, directory: URL, dlss: Bool = false) throws {
         try clearLocal(in: directory)
         let component: URL? = switch backend {
         case .dxmt: engine.wineRoot.deletingLastPathComponent().appending(path: "DXMT/x64", directoryHint: .isDirectory)
@@ -256,6 +329,14 @@ extension Graphics {
             guard manager.fileExists(atPath: source.path), !manager.fileExists(atPath: destination.path) else { continue }
             try manager.copyItem(at: source, to: destination)
             placed.append(name)
+        }
+        if dlss, backend == .dxmt {
+            let source = component.appending(path: "nvapi64.dll")
+            let destination = directory.appending(path: "nvapi64.dll")
+            if manager.fileExists(atPath: source.path), !manager.fileExists(atPath: destination.path) {
+                try install(source, at: destination, removingBuiltinMarker: true)
+                placed.append("nvapi64.dll")
+            }
         }
         if !placed.isEmpty {
             try placed.joined(separator: "\n").write(to: directory.appending(path: localMarkerName), atomically: true, encoding: .utf8)

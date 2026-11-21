@@ -48,14 +48,14 @@ import Testing
     }
 
     @Test func dxvkAndDxmtRouteDirect3DThroughDllOverrides() {
-        #expect(build(LaunchSettings(backend: .dxvk))["WINEDLLOVERRIDES"] == "d3d10core,d3d11,d3d9,dxgi=n,b;powershell.exe=d")
-        #expect(build(LaunchSettings(backend: .dxmt))["WINEDLLOVERRIDES"] == "d3d10core,d3d11,dxgi=n,b;powershell.exe=d;winemetal=b")
-        #expect(build(LaunchSettings(backend: .d3dmetal))["WINEDLLOVERRIDES"] == "powershell.exe=d")
+        #expect(build(LaunchSettings(backend: .dxvk))["WINEDLLOVERRIDES"] == "d3d10core,d3d11,d3d9,dxgi=n,b;nvapi64,powershell.exe=d")
+        #expect(build(LaunchSettings(backend: .dxmt))["WINEDLLOVERRIDES"] == "d3d10core,d3d11,dxgi=n,b;nvapi64,powershell.exe=d;winemetal=b")
+        #expect(build(LaunchSettings(backend: .d3dmetal))["WINEDLLOVERRIDES"] == "nvapi64,powershell.exe=d")
     }
 
     @Test func userDllOverridesWinAndAreGroupedByLoadOrder() {
         let settings = LaunchSettings(backend: .dxmt, dllOverrides: ["dxgi": "b", "mscoree": "d"])
-        #expect(build(settings)["WINEDLLOVERRIDES"] == "d3d10core,d3d11=n,b;dxgi,winemetal=b;mscoree,powershell.exe=d")
+        #expect(build(settings)["WINEDLLOVERRIDES"] == "d3d10core,d3d11=n,b;dxgi,winemetal=b;mscoree,nvapi64,powershell.exe=d")
     }
 
     @Test func togglesMapToTheirVariables() {
@@ -85,12 +85,16 @@ import Testing
     }
 
     @Test func hostWineVariablesAreNotInherited() {
-        let polluted = host.merging(["WINEPREFIX": "/elsewhere", "WINEDLLOVERRIDES": "x=n", "WINEESYNC": "1", "DXVK_HUD": "full"]) { $1 }
+        let polluted = host.merging([
+            "WINEPREFIX": "/elsewhere", "WINEDLLOVERRIDES": "x=n", "WINEESYNC": "1", "DXVK_HUD": "full",
+            "NoDefaultCurrentDirectoryInExePath": "1",
+        ]) { $1 }
         let environment = build(LaunchSettings(), host: polluted)
         #expect(environment["WINEPREFIX"] == "/bottles/b/prefix")
-        #expect(environment["WINEDLLOVERRIDES"] == "powershell.exe=d")
+        #expect(environment["WINEDLLOVERRIDES"] == "nvapi64,powershell.exe=d")
         #expect(environment["WINEESYNC"] == nil)
         #expect(environment["DXVK_HUD"] == nil)
+        #expect(environment["NoDefaultCurrentDirectoryInExePath"] == nil)
     }
 
     @Test func shellExportsQuoteValuesAndCanBeFiltered() {
@@ -160,5 +164,55 @@ import Testing
     @Test func aProgramCapOverridesTheBottle() {
         let resolved = LaunchSettings.resolve([LaunchSettings(maxFrameRate: 60), LaunchSettings(maxFrameRate: 0)])
         #expect(resolved.maxFrameRate == 0)
+    }
+}
+
+@Suite struct DLSSEnvironmentTests {
+    private let engine = sampleEngine()
+
+    private func build(_ settings: LaunchSettings, host: [String: String] = [:]) -> [String: String] {
+        WineEnvironment.build(engine: engine, prefix: URL(fileURLWithPath: "/p"), settings: settings, host: host)
+    }
+
+    @Test func d3dmetalStandsInForAnNvidiaGPUAndLoadsAppleBuiltins() {
+        let environment = build(LaunchSettings(backend: .d3dmetal, dlss: true))
+        #expect(environment["D3DM_ENABLE_METALFX"] == "1")
+        #expect(environment["DXMT_ENABLE_NVEXT"] == nil)
+        #expect(environment["WINEDLLOVERRIDES"] == "_nvngx,nvapi64,nvngx=b,n;powershell.exe=d")
+    }
+
+    @Test func dxmtTurnsOnItsNvidiaExtensionsAndLoadsItsOwnDLLs() {
+        let environment = build(LaunchSettings(backend: .dxmt, dlss: true))
+        #expect(environment["DXMT_ENABLE_NVEXT"] == "1")
+        #expect(environment["D3DM_ENABLE_METALFX"] == nil)
+        #expect(environment["WINEDLLOVERRIDES"] == "_nvngx,d3d10core,d3d11,dxgi,nvapi64,nvngx=n,b;powershell.exe=d;winemetal=b")
+    }
+
+    @Test func dlssReplacesSpatialUpscalingOnDXMT() {
+        let environment = build(LaunchSettings(backend: .dxmt, maxFrameRate: 60, metalFXUpscale: 2, dlss: true))
+        #expect(environment["DXMT_METALFX_SPATIAL_SWAPCHAIN"] == nil)
+        #expect(environment["DXMT_CONFIG"] == "d3d11.preferredMaxFrameRate = 60")
+    }
+
+    @Test func otherBackendsAndDLSSOffAddNothing() {
+        for settings in [LaunchSettings(backend: .dxvk, dlss: true), LaunchSettings(backend: .d3dmetal), LaunchSettings(backend: .dxmt, dlss: false)] {
+            let environment = build(settings)
+            #expect(environment["D3DM_ENABLE_METALFX"] == nil)
+            #expect(environment["DXMT_ENABLE_NVEXT"] == nil)
+            #expect(environment["WINEDLLOVERRIDES"]?.contains("nvngx") != true)
+            // No NVIDIA GPU without DLSS, so no NVAPI either.
+            #expect(environment["WINEDLLOVERRIDES"]?.contains("nvapi64,powershell.exe=d") == true)
+        }
+    }
+
+    @Test func theMacsOwnVariablesCannotSwitchItOn() {
+        let environment = build(LaunchSettings(backend: .d3dmetal), host: ["D3DM_ENABLE_METALFX": "1", "DXMT_ENABLE_NVEXT": "1"])
+        #expect(environment["D3DM_ENABLE_METALFX"] == nil)
+        #expect(environment["DXMT_ENABLE_NVEXT"] == nil)
+    }
+
+    @Test func aProgramCanTurnOffWhatTheBottleTurnedOn() {
+        #expect(LaunchSettings.resolve([LaunchSettings(dlss: true), LaunchSettings(dlss: false)]).dlss == false)
+        #expect(LaunchSettings.resolve([LaunchSettings(dlss: true), LaunchSettings()]).dlss == true)
     }
 }

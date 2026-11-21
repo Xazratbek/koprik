@@ -13,9 +13,26 @@ import Foundation
 ///   library finds the framework relative to its own real location.
 /// - The toolkit's Windows DLLs replace Wine's builtin Direct3D DLLs in
 ///   `lib/wine/x86_64-windows/`. The originals are kept so the import can be undone.
+/// - For DLSS (`installDLSS`): Apple's `nvngx-on-metalfx.dll` is copied to
+///   `nvngx.dll` and `_nvngx.dll`, and those and `nvapi64.dll` get the same
+///   kind of Unix link. Wine finds a builtin's Unix half as `<name>.so` in
+///   `x86_64-unix`, and every D3DMetal DLL (`D3D4Mac` in their build paths)
+///   calls into `libd3dshared.dylib`.
 public enum GPTKImporter {
     static let unixBridges = ["d3d10.so", "d3d11.so", "d3d12.so", "dxgi.so"]
+    static let dlssBridges = ["nvngx.so", "_nvngx.so", "nvapi64.so"]
     static let backupFolderName = "wine-originals"
+    /// Lists the DLLs an import added (no Wine original existed), so `remove` takes them away again.
+    static let addedListName = ".gptk-added"
+    static let bridgeTarget = "../../external/libd3dshared.dylib"
+
+    static func windowsDirectory(of engine: Engine) -> URL {
+        engine.wineRoot.appending(path: "lib/wine/x86_64-windows", directoryHint: .isDirectory)
+    }
+
+    static func unixDirectory(of engine: Engine) -> URL {
+        engine.wineRoot.appending(path: "lib/wine/x86_64-unix", directoryHint: .isDirectory)
+    }
 
     /// Finds the toolkit's `lib` folder inside a mounted volume or a folder the user chose.
     public static func locatePayload(in root: URL) -> URL? {
@@ -91,29 +108,88 @@ public enum GPTKImporter {
         }
 
         let payloadWindows = payload.appending(path: "wine/x86_64-windows", directoryHint: .isDirectory)
+        let addedList = backups.appending(path: addedListName)
+        var added = Set(((try? String(contentsOf: addedList, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
         for dll in (try? manager.contentsOfDirectory(at: payloadWindows, includingPropertiesForKeys: nil)) ?? []
         where dll.pathExtension.lowercased() == "dll" {
             let destination = windows.appending(path: dll.lastPathComponent)
             let backup = backups.appending(path: dll.lastPathComponent)
             if manager.fileExists(atPath: destination.path) {
                 // Keep the very first original; a re-import must not overwrite it with Apple's file.
-                if !manager.fileExists(atPath: backup.path) { try manager.copyItem(at: destination, to: backup) }
+                if !manager.fileExists(atPath: backup.path), !added.contains(dll.lastPathComponent) {
+                    try manager.copyItem(at: destination, to: backup)
+                }
                 try manager.removeItem(at: destination)
+            } else {
+                added.insert(dll.lastPathComponent)
             }
             try manager.copyItem(at: dll, to: destination)
         }
+        if !added.isEmpty {
+            try added.sorted().joined(separator: "\n").write(to: addedList, atomically: true, encoding: .utf8)
+        }
 
         for bridge in unixBridges {
-            let link = unix.appending(path: bridge)
-            if (try? link.checkResourceIsReachable()) == true || (try? manager.destinationOfSymbolicLink(atPath: link.path)) != nil {
-                try manager.removeItem(at: link)
-            }
-            try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "../../external/libd3dshared.dylib")
+            try link(unix.appending(path: bridge))
         }
+        try installDLSS(in: engine)
         await Archive.removeQuarantine(at: external)
         // The bundle holds a copy of the unix directory, which just changed.
         _ = try? await GameBundle.build(for: engine)
         return version(in: engine)
+    }
+
+    /// Makes D3DMetal ready to take DLSS: Apple's `nvngx-on-metalfx.dll`
+    /// becomes the engine's builtin `nvngx.dll` and `_nvngx.dll`, and those
+    /// and `nvapi64.dll` get their Unix half. Without that link Apple's
+    /// `nvapi64.dll` loads but every call fails, and the game sees no NVIDIA GPU.
+    ///
+    /// Idempotent and quick. Returns whether anything changed, in which case
+    /// the Game Mode bundle (a copy of the Unix directory) must be rebuilt.
+    @discardableResult
+    public static func installDLSS(in engine: Engine) throws -> Bool {
+        let manager = FileManager.default
+        let windows = windowsDirectory(of: engine)
+        let unix = unixDirectory(of: engine)
+        let source = windows.appending(path: DLSS.appleCoreName)
+        guard manager.fileExists(atPath: source.path),
+              manager.fileExists(atPath: engine.wineRoot.appending(path: "lib/external/libd3dshared.dylib").path)
+        else { return false }
+
+        var changed = false
+        for name in DLSS.coreNames {
+            let destination = windows.appending(path: name)
+            if manager.fileExists(atPath: destination.path) {
+                if manager.contentsEqual(atPath: source.path, andPath: destination.path) { continue }
+                try manager.removeItem(at: destination)
+            }
+            try manager.copyItem(at: source, to: destination)
+            changed = true
+        }
+        for bridge in dlssBridges {
+            // nvapi64.so only serves Apple's nvapi64.dll.
+            if bridge == "nvapi64.so", !manager.fileExists(atPath: windows.appending(path: "nvapi64.dll").path) { continue }
+            let path = unix.appending(path: bridge)
+            if (try? manager.destinationOfSymbolicLink(atPath: path.path)) == bridgeTarget { continue }
+            try link(path)
+            changed = true
+        }
+        return changed
+    }
+
+    /// Points a Unix bridge at D3DMetal's shared library, replacing what was there.
+    private static func link(_ path: URL) throws {
+        let manager = FileManager.default
+        if (try? path.checkResourceIsReachable()) == true || (try? manager.destinationOfSymbolicLink(atPath: path.path)) != nil {
+            try manager.removeItem(at: path)
+        }
+        try manager.createSymbolicLink(atPath: path.path, withDestinationPath: bridgeTarget)
+    }
+
+    /// Whether a DLL is one of Apple's: D3DMetal's DLLs carry their build path.
+    static func isApple(_ dll: URL) -> Bool {
+        guard let data = try? Data(contentsOf: dll, options: .mappedIfSafe) else { return false }
+        return data.range(of: Data("D3DMetalDLLsBase".utf8)) != nil
     }
 
     /// Undoes an import, putting Wine's own Direct3D DLLs back.
@@ -122,13 +198,25 @@ public enum GPTKImporter {
         let lib = engine.wineRoot.appending(path: "lib", directoryHint: .isDirectory)
         let windows = lib.appending(path: "wine/x86_64-windows", directoryHint: .isDirectory)
         let backups = engine.directory.appending(path: backupFolderName, directoryHint: .isDirectory)
+        let addedList = backups.appending(path: addedListName)
 
-        for backup in (try? manager.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)) ?? [] {
+        // DLLs the toolkit added. Imports from before the list existed are
+        // recognised by name and by Apple's build path inside the file.
+        var added = Set(((try? String(contentsOf: addedList, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
+        added.formUnion([DLSS.appleCoreName, "nvapi64.dll", "atidxx64.dll"] + DLSS.coreNames)
+        for name in added where !name.contains("/") {
+            let file = windows.appending(path: name)
+            if manager.fileExists(atPath: file.path), isApple(file) { try manager.removeItem(at: file) }
+        }
+        try? manager.removeItem(at: addedList)
+
+        for backup in (try? manager.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)) ?? []
+        where !backup.lastPathComponent.hasPrefix(".") {
             let destination = windows.appending(path: backup.lastPathComponent)
             if manager.fileExists(atPath: destination.path) { try manager.removeItem(at: destination) }
             try manager.moveItem(at: backup, to: destination)
         }
-        for bridge in unixBridges {
+        for bridge in unixBridges + dlssBridges {
             try? manager.removeItem(at: lib.appending(path: "wine/x86_64-unix/\(bridge)"))
         }
         for name in ["libd3dshared.dylib", "D3DMetal.framework"] {

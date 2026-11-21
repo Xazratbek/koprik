@@ -93,6 +93,13 @@ import Testing
         #expect(link?.workingDirectory == "C:\\Program Files\\7-Zip")
     }
 
+    /// Steam's shortcut stores its empty arguments as a lone NUL.
+    @Test func dropsTerminatingNulFromStrings() {
+        let link = ShellLink(data: makeLink(target: "C:\\Steam\\steam.exe", arguments: "\0", workingDirectory: "C:\\Steam\0"))
+        #expect(link?.arguments == "")
+        #expect(link?.workingDirectory == "C:\\Steam")
+    }
+
     @Test func rejectsFilesThatAreNotShortcuts() {
         #expect(ShellLink(data: Data("MZ this is an exe".utf8)) == nil)
         #expect(ShellLink(data: Data()) == nil)
@@ -321,7 +328,7 @@ import Testing
         let prefix = scratch.root.appending(path: "prefix", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: prefix.appending(path: "drive_c/windows/system32"), withIntermediateDirectories: true)
 
-        try Graphics.prepare(.dxmt, engine: engine, prefix: prefix)
+        try Graphics.prepare(.dxmt, engine: engine, prefix: prefix, dlss: true)
         #expect(read("d3d11.dll", in: prefix) == "dxmt-d3d11")
         #expect(read("dxgi.dll", in: prefix) == "dxmt-dxgi")
         #expect(read("nvngx.dll", in: prefix) == "dxmt-nvngx")
@@ -420,6 +427,19 @@ import Testing
         try Data(count: 1 << 20).write(to: game.appending(path: "CrashReporter.exe"))
         try Data(count: 9 << 20).write(to: game.appending(path: "redist/vc_redist.x64.exe"))
         #expect(Launcher.mainExecutable(ofSteamGameAt: game)?.lastPathComponent == "Game.exe")
+    }
+}
+
+@Suite struct RendererModuleTests {
+    @Test func rendererDLLsBesideTheGameCount() throws {
+        let scratch = try Scratch()
+        let bin = scratch.root.appending(path: "win_x64", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        for file in ["SGW3.exe", "CryRenderD3D11.dll", "CryRenderOpenGL.dll", "Galaxy64.dll", "d3dcompiler_47.dll", "UnityPlayer.dll", "render.txt"] {
+            try Data().write(to: bin.appending(path: file))
+        }
+        let names = Launcher.rendererModules(beside: bin.appending(path: "SGW3.exe")).map(\.lastPathComponent)
+        #expect(names == ["CryRenderD3D11.dll", "CryRenderOpenGL.dll", "UnityPlayer.dll"])
     }
 }
 

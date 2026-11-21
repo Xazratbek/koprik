@@ -7,8 +7,24 @@ struct Koprik: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "koprik",
         abstract: "Run Windows programs on macOS through Wine.",
-        subcommands: [Doctor.self, EngineCommand.self, BottleCommand.self, Run.self, Stop.self, Programs.self, Processes.self, Kill.self, Env.self, Links.self]
+        subcommands: [Doctor.self, EngineCommand.self, BottleCommand.self, Run.self, FullScreen.self, Stop.self, Programs.self, Processes.self, Kill.self, Env.self, Links.self,
+                      WatchBottle.self]
     )
+}
+
+/// The process `BottleWatcher` starts beside a running bottle; not for people to run.
+struct WatchBottle: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: BottleWatcher.command,
+        abstract: "Keep a running bottle's logs in bounds and quit Steam when its window is closed.",
+        shouldDisplay: false
+    )
+
+    @Argument(help: "The bottle's folder.") var bottleDirectory: String
+
+    func run() async throws {
+        await BottleWatcher.run(bottleDirectory: URL(fileURLWithPath: bottleDirectory, isDirectory: true))
+    }
 }
 
 // MARK: - doctor
@@ -31,6 +47,9 @@ struct Doctor: AsyncParsableCommand {
                 let version = engine.manifest.wineVersion ?? "version unknown"
                 let d3dmetal = engine.manifest.d3dmetalCapable ? ", D3DMetal-capable" : ""
                 print("Engine:      \(engine.id) (\(version)\(d3dmetal))")
+                let capabilities = Graphics.capabilities(of: engine)
+                let dlss = [capabilities.d3dmetalDLSS ? "D3DMetal" : nil, capabilities.dxmtDLSS ? "DXMT" : nil].compactMap { $0 }
+                print("  DLSS on MetalFX: \(dlss.isEmpty ? "not available" : dlss.joined(separator: ", "))")
             }
         }
 
@@ -344,6 +363,7 @@ struct LaunchOptions: ParsableArguments {
     @Option(help: "DXVK HUD: off, fps, partial or full.") var dxvkHud: DXVKHud?
     @Flag(help: "Advertise AVX support under Rosetta.") var avx = false
     @Flag(help: "Enable DirectX Raytracing in D3DMetal.") var raytracing = false
+    @Flag(inversion: .prefixedNo, help: "Run the game's DLSS on Apple's MetalFX (D3DMetal or DXMT). Turn DLSS on in the game too.") var dlss: Bool?
     @Option(name: .customLong("env"), help: "Extra environment variable as KEY=VALUE. Repeatable.") var environment: [String] = []
     @Option(help: "Locale the program sees, such as ru_RU or ja_JP (fixes garbled text in non-Unicode programs).") var language: String?
 
@@ -363,6 +383,7 @@ struct LaunchOptions: ParsableArguments {
             advertiseAVX: avx ? true : nil,
             raytracing: raytracing ? true : nil,
             environment: variables.isEmpty ? nil : variables,
+            dlss: dlss,
             language: language
         )
     }
@@ -386,6 +407,7 @@ struct Run: AsyncParsableCommand {
 
     func run() async throws {
         guard await Rosetta.isAvailable() else { throw KoprikError.rosettaMissing }
+        BottleWatcher.executable = Bundle.main.executableURL
         let (bottle, engine) = try await resolve(bottleNamed: bottle)
         let launcher = Launcher(bottle: bottle, engine: engine)
 
@@ -405,7 +427,8 @@ struct Run: AsyncParsableCommand {
 
         let started = Date.now
         let launch = try await launcher.launch(launchTarget, overrides: try self.launch.settings(), wait: !detach)
-        let note = "Log: \(launch.process.logURL.path)\nGraphics: \(launch.graphics.backend.displayName). \(launch.graphics.reason)\n"
+        var note = "Log: \(launch.process.logURL.path)\nGraphics: \(launch.graphics.backend.displayName). \(launch.graphics.reason)\n"
+        if let dlss = launch.dlss { note += "DLSS: \(dlss.active ? "MetalFX" : "off"). \(dlss.reason)\n" }
         FileHandle.standardError.write(Data(note.utf8))
         if detach { return }
 
@@ -450,6 +473,31 @@ struct Processes: AsyncParsableCommand {
             let memory = String(format: "%.0f MB", Double(process.residentBytes) / 1_048_576)
             print("\(process.pid)\t\(process.cpuPercent)%\t\(memory)\t\(process.elapsed)\t\(process.name)")
         }
+    }
+}
+
+struct FullScreen: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "fullscreen",
+        abstract: "Put a running program's window back into full screen.",
+        discussion: "PROGRAM is a name from 'koprik programs' or an executable name such as game.exe."
+    )
+
+    @Argument var bottle: String
+    @Argument var program: String
+
+    func run() async throws {
+        let (bottle, engine) = try await resolve(bottleNamed: bottle)
+        var executable = program
+        if let match = await ProgramStore().programs(in: bottle, includeHidden: true)
+            .first(where: { $0.name.compare(program, options: .caseInsensitive) == .orderedSame }) {
+            executable = match.mainExecutable(in: bottle)?.lastPathComponent ?? program
+        }
+        guard await Launcher(bottle: bottle, engine: engine).makeFullScreen(programNamed: executable) else {
+            print("No window of \(executable) is open in \(bottle.name)")
+            throw ExitCode.failure
+        }
+        print("\(executable) is full screen")
     }
 }
 

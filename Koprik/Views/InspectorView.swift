@@ -50,6 +50,14 @@ struct ProgramInspector: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if let dlss = model.dlssDecision(for: LibraryItem(bottle: item.bottle, program: program)) {
+                    LabeledContent("DLSS") {
+                        Text(dlss.active ? "MetalFX" : "Off").fontWeight(.medium)
+                    }
+                    Text(verbatim: dlss.reason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("Launch") {
@@ -105,6 +113,10 @@ struct ProgramInspector: View {
                     if model.isRunning(item) {
                         Button("Stop", systemImage: "stop.fill") { Task { await model.stop(item) } }
                             .tint(.red)
+                        Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
+                            Task { await model.makeFullScreen(item) }
+                        }
+                        .help("Puts the game's window back into full screen. While the game is in front, Control-Command-F does the same.")
                     } else {
                         Button("Play", systemImage: "play.fill") { model.launch(item) }
                             .buttonStyle(.borderedProminent)
@@ -173,7 +185,7 @@ enum ProgramArguments {
             }
         }
         if !current.isEmpty { result.append(current) }
-        return result
+        return Program.meaningfulArguments(result)
     }
 }
 
@@ -222,6 +234,16 @@ struct LaunchSettingsRows: View {
             Text(verbatim: "2× (performance)").tag(Double?.some(2))
         }
         .help("DXMT only. Renders at a lower resolution and lets Apple's MetalFX upscale it. More frames in demanding games.")
+
+        // Three states, unlike the toggles below: a game that misbehaves
+        // with DLSS must be able to turn off what its bottle turned on.
+        Picker("DLSS via MetalFX", selection: $settings.dlss) {
+            Text(inheritLabel(inherited?.dlss == true ? String(localized: "On") : String(localized: "Off"))).tag(Bool?.none)
+            Divider()
+            Text("On").tag(Bool?.some(true))
+            Text("Off").tag(Bool?.some(false))
+        }
+        .help("Runs the game's own DLSS on Apple's MetalFX, on D3DMetal (Direct3D 11 and 12) or DXMT (Direct3D 11). Switch DLSS on in the game's settings too.")
 
         Picker("Language", selection: $settings.language) {
             Text(inheritLabel(inherited?.language.flatMap { Self.languages[$0] } ?? String(localized: "Mac's language"))).tag(String?.none)

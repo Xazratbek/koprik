@@ -394,6 +394,10 @@ final class AppModel {
 
         let current = await BottleActivity.windowsProcesses()
         if current != processes { processes = current }
+        // A bottle started before this version, or whose watcher was stopped, gets one here (B37, B38).
+        for bottle in bottles where running.contains(bottle.id) {
+            BottleWatcher.ensureRunning(for: bottle)
+        }
         let paths = current.map { $0.path.lowercased() }
 
         var active: Set<String> = []
@@ -580,6 +584,32 @@ final class AppModel {
         await refreshActivity()
     }
 
+    /// Puts a running program's window back into full screen and brings it to the front (B39).
+    func makeFullScreen(_ item: LibraryItem) async {
+        guard let engine = engine(for: item.bottle) else { return }
+        let running = Self.processNeedle(for: item).flatMap { needle in
+            processes.first { $0.path.lowercased().contains(needle) }
+        }
+        guard let name = running?.name ?? item.program.mainExecutable(in: item.bottle)?.lastPathComponent,
+              await Launcher(bottle: item.bottle, engine: engine).makeFullScreen(programNamed: name)
+        else {
+            present(String(localized: "No window to show in full screen"),
+                    String(localized: "\(item.program.name) has no window open."))
+            return
+        }
+        if let running { NSRunningApplication(processIdentifier: running.pid)?.activate() }
+    }
+
+    /// Control-Command-F while a Windows program is in front: that program
+    /// goes back into full screen (`FullScreenHotKey`).
+    func makeFullScreen(windowsProcess pid: pid_t) async {
+        guard let process = await BottleActivity.windowsProcesses().first(where: { $0.pid == pid }) else { return }
+        for bottle in bottles where runningBottles.contains(bottle.id) {
+            guard let engine = engine(for: bottle) else { continue }
+            if await Launcher(bottle: bottle, engine: engine).makeFullScreen(programNamed: process.name) { return }
+        }
+    }
+
     func isRunning(_ item: LibraryItem) -> Bool {
         runningSince[item.id] != nil
     }
@@ -713,6 +743,12 @@ final class AppModel {
     func graphicsDecision(for item: LibraryItem) -> GraphicsDecision? {
         guard let engine = engine(for: item.bottle) else { return nil }
         return Launcher(bottle: item.bottle, engine: engine).graphicsDecision(for: .program(item.program))
+    }
+
+    /// Whether the program's DLSS would run on MetalFX; `nil` when its settings do not ask for DLSS.
+    func dlssDecision(for item: LibraryItem) -> DLSSDecision? {
+        guard let engine = engine(for: item.bottle) else { return nil }
+        return Launcher(bottle: item.bottle, engine: engine).dlssDecision(for: .program(item.program))
     }
 
     // MARK: Opening things from outside

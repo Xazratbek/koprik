@@ -22,6 +22,8 @@ public enum LaunchTarget: Sendable, Equatable {
 public struct Launch: Sendable {
     public let process: WineProcess
     public let graphics: GraphicsDecision
+    /// `nil` when the settings did not ask for DLSS on MetalFX.
+    public let dlss: DLSSDecision?
     public let settings: LaunchSettings
     public let environment: [String: String]
     public let arguments: [String]
@@ -63,6 +65,13 @@ public struct Launcher: Sendable {
         decide(for: target, settings: resolvedSettings(for: target, overrides: overrides))
     }
 
+    /// Whether a target's DLSS would run on MetalFX, without starting
+    /// anything. `nil` when its settings do not ask for DLSS.
+    public func dlssDecision(for target: LaunchTarget, overrides: LaunchSettings = LaunchSettings()) -> DLSSDecision? {
+        let settings = resolvedSettings(for: target, overrides: overrides)
+        return DLSS.decide(requested: settings.dlss, backend: decide(for: target, settings: settings).backend, engine: engine)
+    }
+
     /// Store launchers draw their interface with Chromium, whose GPU process
     /// presents into a window owned by another process. DXMT does not support
     /// that ("cross-process swapchain not supported yet") and wined3d fails to
@@ -91,6 +100,8 @@ public struct Launcher: Sendable {
         overrides: LaunchSettings = LaunchSettings(),
         wait: Bool = true
     ) async throws -> Launch {
+        // Old logs go before a new one starts, watcher or not.
+        LogLimit.enforce(in: bottle.logs)
         // An isolated bottle cannot read the Mac's folders, so a file from
         // outside (an installer in Downloads, say) is copied in and run from there.
         var target = target
@@ -107,6 +118,17 @@ public struct Launcher: Sendable {
         settings.dllOverrides = Graphics.overridesAvoidingD3DMetal(for: decision.backend, engine: engine)
             .merging(settings.dllOverrides ?? [:]) { _, user in user }
 
+        // DLSS on MetalFX, only where the backend can take it.
+        let dlss = DLSS.decide(requested: settings.dlss, backend: decision.backend, engine: engine)
+        let dlssActive = dlss?.active == true
+        settings.dlss = dlssActive ? true : nil
+        // Toolkits imported before DLSS support lack nvngx.dll and the Unix
+        // links; the Game Mode bundle holds a copy of that directory.
+        if dlssActive, decision.backend == .d3dmetal, (try? GPTKImporter.installDLSS(in: engine)) == true,
+           GameBundle.loader(for: engine) != nil {
+            _ = try? await GameBundle.build(for: engine)
+        }
+
         // Engines installed before the Game Mode bundle existed get it now.
         if GameBundle.loader(for: engine) == nil, engine.manifest.d3dmetalCapable {
             _ = try? await GameBundle.build(for: engine)
@@ -116,8 +138,13 @@ public struct Launcher: Sendable {
         // Pro) for full screen, and Wine then opens a window twice the size of
         // the screen that takes the keyboard away (docs/SINOV.md, B28).
         let executables = executables(of: target)
-        let isGame = Graphics.drawsWith3D(executables) && !executables.contains(where: Self.isChromiumApp)
+        let drawsWith3D = Graphics.drawsWith3D(executables)
+            || executables.contains { !Self.rendererModules(beside: $0).isEmpty }
+        let isGame = drawsWith3D && !executables.contains(where: Self.isChromiumApp)
         await applyDisplayMode(retinaByDefault: !isGame)
+        // D3DMetal writes NGX's registry value itself, and removes it again
+        // when DLSS is off; DXMT does not, so it is written for every DXMT launch.
+        if dlssActive, decision.backend == .dxmt { await applyNGXPath() }
 
         let runner = WineRunner.forBottle(bottle, engine: engine)
         var environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: settings)
@@ -161,18 +188,23 @@ public struct Launcher: Sendable {
             ?? executableDirectory(of: target))
             .flatMap { $0.standardizedFileURL.path.hasPrefix(bottleRoot) ? $0 : nil }
         if !BottleActivity.isRunning(bottle) {
-            try Graphics.prepare(decision.backend, engine: engine, prefix: bottle.prefix)
+            try Graphics.prepare(decision.backend, engine: engine, prefix: bottle.prefix, dlss: dlssActive)
             BottleActivity.setActiveBackend(decision.backend, of: bottle)
             if let localDirectory { try Graphics.clearLocal(in: localDirectory) }
         } else if let localDirectory {
             if BottleActivity.activeBackend(of: bottle) == decision.backend {
                 try Graphics.clearLocal(in: localDirectory)
             } else {
-                try Graphics.prepareLocal(decision.backend, engine: engine, directory: localDirectory)
+                try Graphics.prepareLocal(decision.backend, engine: engine, directory: localDirectory, dlss: dlssActive)
             }
+            // NGX finds its core library in system32 through the registry,
+            // never beside the game; adding it there disturbs no one.
+            if dlssActive { try Graphics.prepareDLSS(decision.backend, engine: engine, prefix: bottle.prefix) }
         } else if BottleActivity.activeBackend(of: bottle) != decision.backend {
-            try Graphics.prepare(decision.backend, engine: engine, prefix: bottle.prefix)
+            try Graphics.prepare(decision.backend, engine: engine, prefix: bottle.prefix, dlss: dlssActive)
             BottleActivity.setActiveBackend(decision.backend, of: bottle)
+        } else if dlssActive {
+            try Graphics.prepareDLSS(decision.backend, engine: engine, prefix: bottle.prefix)
         }
 
         let arguments: [String]
@@ -236,7 +268,9 @@ public struct Launcher: Sendable {
             workingDirectory: workingDirectory,
             logURL: bottle.newLogURL(label: target.label)
         )
-        return Launch(process: process, graphics: decision, settings: settings, environment: environment, arguments: arguments)
+        // Keeps the logs in bounds and Steam's window honest for as long as the bottle runs.
+        BottleWatcher.ensureRunning(for: bottle)
+        return Launch(process: process, graphics: decision, dlss: dlss, settings: settings, environment: environment, arguments: arguments)
     }
 
     /// Copies a file from the Mac into the bottle's Public Downloads folder
@@ -327,13 +361,26 @@ public struct Launcher: Sendable {
         if succeeded { try? wanted.write(to: marker, atomically: true, encoding: .utf8) }
     }
 
+    /// Tells NVIDIA's NGX loader that its core library is in system32, where
+    /// `Graphics.prepareDLSS` puts it. Without the value a game finds no NGX
+    /// and hides its DLSS option. Not remembered between launches: a
+    /// D3DMetal run without DLSS in the same bottle deletes the value.
+    private func applyNGXPath() async {
+        let environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Self.baseSettings(engine: engine, bottle: bottle))
+        _ = try? await WineRunner.forBottle(bottle, engine: engine)
+            .run(DLSS.registryCommand, environment: environment, logURL: bottle.newLogURL(label: "dlss"))
+    }
+
     /// Starts the Windows Steam client in the background if it is not running,
     /// and waits until it can serve games.
     public func ensureSteamClientRunning(timeout: Duration = .seconds(60)) async throws {
         guard let steam = SteamLibrary.steamDirectory(in: bottle) else {
             throw KoprikError.invalidArgument("Steam is not installed in this bottle.")
         }
-        if await BottleActivity.isProcessRunning(named: "steam.exe") { return }
+        if await BottleActivity.isProcessRunning(named: "steam.exe") {
+            BottleWatcher.ensureRunning(for: bottle)
+            return
+        }
 
         // A webhelper left over from a crashed client blocks a new one (see B2 in docs/SINOV.md).
         if await BottleActivity.isProcessRunning(named: "steamwebhelper.exe") { await stopAll() }
@@ -352,6 +399,7 @@ public struct Launcher: Sendable {
             workingDirectory: steam,
             logURL: bottle.newLogURL(label: "Steam")
         )
+        BottleWatcher.ensureRunning(for: bottle)
         // A game whose client is not signed in yet fails SteamAPI_Init and
         // aborts (c0000409), so wait for Steam's own "Logged On" line.
         let connectionLog = steam.appending(path: "logs/connection_log.txt")
@@ -385,6 +433,74 @@ public struct Launcher: Sendable {
         return WindowsPath.windowsPath(for: client, prefix: bottle.prefix) ?? client.path
     }
 
+    /// Steam's own programs and Wine's background processes: a bottle running
+    /// only these has nothing of the user's open apart from Steam.
+    static let steamSessionNames: Set<String> = [
+        "steam.exe", "steamwebhelper.exe", "steamservice.exe", "steamerrorreporter.exe", "steamerrorreporter64.exe",
+        "gameoverlayui.exe", "gameoverlayui64.exe",
+        "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe", "explorer.exe", "rpcss.exe", "lsass.exe",
+        "start.exe", "conhost.exe", "tasklist.exe", "winemenubuilder.exe", "wineboot.exe",
+    ]
+
+    /// Whether Steam may be quit: it is running and nothing else is, so no game loses its client.
+    static func canQuitSteam(running names: Set<String>) -> Bool {
+        names.contains("steam.exe") && names.isSubset(of: steamSessionNames)
+    }
+
+    /// Quits the Steam client the way its own Exit command does and ends the
+    /// bottle with it. Used when the user closed Steam's window from macOS
+    /// (`SteamWindowWatch`), which otherwise comes straight back (B37 in
+    /// docs/SINOV.md). Does nothing while a game or any other program runs in
+    /// the bottle. Returns whether Steam was quit.
+    @discardableResult
+    public func quitSteamClient() async -> Bool {
+        guard let steam = SteamLibrary.steamDirectory(in: bottle),
+              let running = await windowsProgramNames(), Self.canQuitSteam(running: running)
+        else { return false }
+        let environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Self.baseSettings(engine: engine, bottle: bottle))
+        _ = try? WineRunner.forBottle(bottle, engine: engine).launch(
+            [steamClientPath(steam), "-shutdown"],
+            environment: environment,
+            workingDirectory: steam,
+            logURL: bottle.newLogURL(label: "steam-quit")
+        )
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .seconds(1))
+            if let names = await windowsProgramNames(), !names.contains("steam.exe") { break }
+        }
+        // A webhelper can hang after -shutdown (B2) and Steam's service stays
+        // behind; unless the user started something meanwhile, end the bottle.
+        if let names = await windowsProgramNames(), names.isSubset(of: Self.steamSessionNames) {
+            await stopAll()
+        }
+        return true
+    }
+
+    /// Lowercased names of the Windows programs running in this bottle, as
+    /// Wine's `tasklist` reports them. Empty when the bottle is not running
+    /// (asking then would start it), nil when `tasklist` gave no answer.
+    func windowsProgramNames() async -> Set<String>? {
+        guard BottleActivity.isRunning(bottle) else { return [] }
+        let environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Self.baseSettings(engine: engine, bottle: bottle))
+        let log = bottle.newLogURL(label: "tasklist")
+        defer { try? FileManager.default.removeItem(at: log) }
+        _ = try? await WineRunner.forBottle(bottle, engine: engine)
+            .run(["tasklist", "/fo", "csv", "/nh"], environment: environment, logURL: log)
+        let names = Self.programNames(inTasklistCSV: (try? String(contentsOf: log, encoding: .utf8)) ?? "")
+        return names.isEmpty ? nil : names
+    }
+
+    /// Program names from `tasklist /fo csv /nh` output, whose lines start
+    /// with the quoted image name. Wine's own messages in the same log are skipped.
+    static func programNames(inTasklistCSV output: String) -> Set<String> {
+        Set(output.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+            guard line.hasPrefix("\"") else { return nil }
+            let name = line.dropFirst().prefix { $0 != "\"" }
+            return name.isEmpty ? nil : name.lowercased()
+        })
+    }
+
     /// Closes one program the way Windows would (a close request first, then
     /// termination), leaving the rest of the bottle running.
     public func stop(programNamed executableName: String) async {
@@ -396,6 +512,36 @@ public struct Launcher: Sendable {
         if await BottleActivity.isProcessRunning(named: executableName) {
             _ = try? await runner.run(["taskkill", "/F", "/IM", executableName], environment: environment, logURL: log)
         }
+    }
+
+    /// The Windows program that does it, built from scripts/fullscreen-helper.
+    static var fullScreenHelper: URL? {
+        Bundle.module.url(forResource: "koprik-fullscreen", withExtension: "exe")
+    }
+
+    /// Puts a running program's window back into full screen: no frame,
+    /// covering its display, as games start. Wine shows only resizable
+    /// windows with a working green button, so a game that dropped to a
+    /// framed window after losing focus had no way back (B39 in docs/SINOV.md).
+    /// Returns whether a window of the program was found.
+    @discardableResult
+    public func makeFullScreen(programNamed executableName: String) async -> Bool {
+        guard let helper = Self.fullScreenHelper else { return false }
+        // Copied into the bottle: an isolated bottle cannot read the app or the CLI's folder.
+        let placed = bottle.driveC.appending(path: "windows/koprik-fullscreen.exe")
+        let manager = FileManager.default
+        if !manager.contentsEqual(atPath: helper.path, andPath: placed.path) {
+            try? manager.removeItem(at: placed)
+            guard (try? manager.copyItem(at: helper, to: placed)) != nil else { return false }
+        }
+        let environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Self.baseSettings(engine: engine, bottle: bottle))
+        let status = try? await WineRunner.forBottle(bottle, engine: engine).run(
+            [#"C:\windows\koprik-fullscreen.exe"#, executableName],
+            environment: environment,
+            workingDirectory: bottle.driveC,
+            logURL: bottle.newLogURL(label: "fullscreen")
+        )
+        return status == 0
     }
 
     /// The executable a Steam game is most likely started with.
@@ -501,6 +647,21 @@ public struct Launcher: Sendable {
     }
 
     /// Files whose import tables tell which Direct3D version the target uses.
+    /// Engines that load their renderer at run time: the executable imports
+    /// no Direct3D, a DLL beside it draws (CryEngine's `CryRenderD3D11.dll`,
+    /// Unity's `UnityPlayer.dll`). Only their names count: CryEngine's
+    /// Direct3D renderer itself loads d3d11 at run time, while its spare
+    /// OpenGL renderer imports opengl32, so their import tables would point
+    /// the backend choice at wined3d (docs/SINOV.md, B41).
+    static func rendererModules(beside executable: URL) -> [URL] {
+        let folder = executable.deletingLastPathComponent()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
+        return names.filter { name in
+            let lowered = name.lowercased()
+            return lowered.hasSuffix(".dll") && (lowered.contains("render") || lowered == "unityplayer.dll")
+        }.sorted().map { folder.appending(path: $0) }
+    }
+
     private func executables(of target: LaunchTarget) -> [URL] {
         switch target {
         case .file(let url, _):

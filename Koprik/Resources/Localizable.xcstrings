@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ has no window open.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ning ochiq oynasi yo'q."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У %@ нет открытого окна."
+          }
+        }
+      }
+    },
     "%lld bottles": {
       "localizations": {
         "uz": {
@@ -849,6 +865,38 @@
         }
       }
     },
+    "DLSS": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSS"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSS"
+          }
+        }
+      }
+    },
+    "DLSS via MetalFX": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSS (MetalFX orqali)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DLSS через MetalFX"
+          }
+        }
+      }
+    },
     "DXMT only. Renders at a lower resolution and lets Apple's MetalFX upscale it. More frames in demanding games.": {
       "localizations": {
         "uz": {
@@ -1421,6 +1469,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Полный"
+          }
+        }
+      }
+    },
+    "Full Screen": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To'liq ekran"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Во весь экран"
           }
         }
       }
@@ -2225,6 +2289,22 @@
         }
       }
     },
+    "MetalFX": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MetalFX"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MetalFX"
+          }
+        }
+      }
+    },
     "MetalFX upscaling": {
       "localizations": {
         "uz": {
@@ -2445,6 +2525,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Снимков пока нет."
+          }
+        }
+      }
+    },
+    "No window to show in full screen": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To'liq ekranga o'tkazadigan oyna yo'q"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет окна для полноэкранного режима"
           }
         }
       }
@@ -2797,6 +2893,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Здесь появятся запущенные вами программы."
+          }
+        }
+      }
+    },
+    "Puts the game's window back into full screen. While the game is in front, Control-Command-F does the same.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O'yin oynasini qaytadan to'liq ekranga o'tkazadi. O'yin oldinda turganda Control-Command-F ham shuni qiladi."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Возвращает окно игры в полноэкранный режим. Когда игра на переднем плане, то же делает Control-Command-F."
           }
         }
       }
@@ -3229,6 +3341,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Работает установщик"
+          }
+        }
+      }
+    },
+    "Runs the game's own DLSS on Apple's MetalFX, on D3DMetal (Direct3D 11 and 12) or DXMT (Direct3D 11). Switch DLSS on in the game's settings too.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O'yinning o'z DLSS'ini Apple MetalFX'da ishlatadi: D3DMetal (Direct3D 11 va 12) yoki DXMT (Direct3D 11) bilan. O'yin sozlamalarida ham DLSS'ni yoqing."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запускает собственный DLSS игры на Apple MetalFX: через D3DMetal (Direct3D 11 и 12) или DXMT (Direct3D 11). Включите DLSS и в настройках игры."
           }
         }
       }

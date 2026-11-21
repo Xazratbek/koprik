@@ -3,6 +3,24 @@ import KoprikKit
 import SwiftUI
 
 @main
+enum Entry {
+    static func main() {
+        // Started again by itself to look after a running bottle: no interface then (BottleWatcher).
+        let arguments = CommandLine.arguments
+        if arguments.count == 3, arguments[1] == BottleWatcher.command {
+            let finished = DispatchSemaphore(value: 0)
+            Task.detached {
+                await BottleWatcher.run(bottleDirectory: URL(fileURLWithPath: arguments[2], isDirectory: true))
+                finished.signal()
+            }
+            finished.wait()
+            return
+        }
+        BottleWatcher.executable = Bundle.main.executableURL
+        KoprikApp.main()
+    }
+}
+
 struct KoprikApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel.shared
@@ -29,6 +47,9 @@ struct KoprikApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         UpdaterManager.shared.start()
+        FullScreenHotKey.shared.start { pid in
+            Task { await AppModel.shared.makeFullScreen(windowsProcess: pid) }
+        }
     }
 
     /// Files opened from Finder or dropped on the Dock icon, and `koprik://` links.
@@ -96,8 +117,18 @@ struct MenuBarView: View {
             if !running.isEmpty {
                 Text("Running").font(.caption).foregroundStyle(.secondary)
                 ForEach(running) { item in
-                    Label { Text(verbatim: item.program.name) } icon: {
-                        Image(systemName: "circle.fill").foregroundStyle(.green).imageScale(.small)
+                    HStack {
+                        Label { Text(verbatim: item.program.name) } icon: {
+                            Image(systemName: "circle.fill").foregroundStyle(.green).imageScale(.small)
+                        }
+                        Spacer()
+                        Button {
+                            Task { await model.makeFullScreen(item) }
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Full Screen")
                     }
                 }
                 Divider()

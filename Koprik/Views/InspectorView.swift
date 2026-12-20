@@ -21,6 +21,8 @@ struct ProgramInspector: View {
 
     @State private var program: Program
     @State private var argumentsText: String
+    /// The last run measured with the Metal HUD, if any.
+    @State private var performance: PerformanceReport?
 
     init(item: LibraryItem) {
         self.item = item
@@ -82,6 +84,16 @@ struct ProgramInspector: View {
                 LabeledContent("Bottle") { Text(verbatim: item.bottle.name) }
             }
 
+            Section("Performance") {
+                if let performance {
+                    PerformanceRows(report: performance)
+                } else {
+                    Text("Play once with the Metal performance HUD on and Ko'prik measures the frame rate, hitches and GPU load from what it records.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section {
                 Button("Create App Launcher", systemImage: "app.badge") { model.createLauncher(for: item) }
                 Button("Show Latest Log", systemImage: "doc.text.magnifyingglass") { showLatestLog() }
@@ -96,6 +108,8 @@ struct ProgramInspector: View {
         .formStyle(.grouped)
         .onChange(of: program.settings) { commit() }
         .task { await model.loadCompatibility(for: item) }
+        // Read again when a run ends, so the run just played shows.
+        .task(id: model.isRunning(item)) { performance = await model.performance(of: item) }
     }
 
     private var inherited: LaunchSettings {
@@ -406,6 +420,40 @@ struct CompatibilityRows: View {
             Text("Ratings come from Linux players. Expect similar, not identical, results on a Mac.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// How a program ran the last time it was measured (`PerformanceReport`).
+struct PerformanceRows: View {
+    let report: PerformanceReport
+
+    var body: some View {
+        LabeledContent("Frame rate") {
+            Text("\(report.averageFPS, format: .number.precision(.fractionLength(0))) FPS").fontWeight(.medium)
+        }
+        LabeledContent("Slowest 1% of frames") {
+            Text("\(report.onePercentLowFPS, format: .number.precision(.fractionLength(0))) FPS")
+        }
+        LabeledContent("Hitches") { Text(report.hitches, format: .number) }
+        LabeledContent("GPU busy") {
+            Text(report.gpuBusyPercent / 100, format: .percent.precision(.fractionLength(0)))
+        }
+        Text(limit)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        if report.metalMemoryGrowthPerMinute > 500, report.metalMemory.peak > 4096 {
+            Label("Metal memory kept climbing: the graphics backend is likely leaking. Try D3DMetal.", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private var limit: LocalizedStringKey {
+        switch report.limit {
+        case .gpu: "Limited by the GPU: a lower resolution, MetalFX or lighter graphics settings help."
+        case .cpu: "Limited by the CPU side (game logic, Rosetta, Wine): settings that load the GPU cost little."
+        case .frameCap: "Held at the display's refresh rate or a frame cap."
         }
     }
 }

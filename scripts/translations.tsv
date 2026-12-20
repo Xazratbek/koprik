@@ -279,3 +279,20 @@ Full Screen	To'liq ekran	Во весь экран
 Puts the game's window back into full screen. While the game is in front, Control-Command-F does the same.	O'yin oynasini qaytadan to'liq ekranga o'tkazadi. O'yin oldinda turganda Control-Command-F ham shuni qiladi.	Возвращает окно игры в полноэкранный режим. Когда игра на переднем плане, то же делает Control-Command-F.
 No window to show in full screen	To'liq ekranga o'tkazadigan oyna yo'q	Нет окна для полноэкранного режима
 %@ has no window open.	%@ ning ochiq oynasi yo'q.	У %@ нет открытого окна.
+Libraries this engine needs are missing. Use the gaming engine or a newer build of this one.	Bu dvigatelga kerakli kutubxonalar topilmadi. O'yin dvigatelidan yoki shu dvigatelning yangiroq build'idan foydalaning.	Не найдены библиотеки, нужные этому движку. Используйте игровой движок или более новую сборку этого.
+Libraries this engine needs are missing, so these do not work: %@. Use the gaming engine or a newer build of this one.	Bu dvigatelga kerakli kutubxonalar topilmadi, shuning uchun quyidagilar ishlamaydi: %@. O'yin dvigatelidan yoki shu dvigatelning yangiroq build'idan foydalaning.	Не найдены библиотеки, нужные этому движку, поэтому не работают: %@. Используйте игровой движок или более новую сборку этого.
+TrueType fonts	TrueType shriftlari	шрифты TrueType
+secure connections (HTTPS)	xavfsiz ulanishlar (HTTPS)	защищённые соединения (HTTPS)
+game controllers	o'yin kontrollerlari	игровые контроллеры
+video and audio in games	o'yinlardagi video va ovoz	видео и звук в играх
+Vulkan (DXVK)	Vulkan (DXVK)	Vulkan (DXVK)
+Performance	Unumdorlik	Производительность
+Play once with the Metal performance HUD on and Ko'prik measures the frame rate, hitches and GPU load from what it records.	Bir marta Metal performance HUD yoqilgan holda o'ynang: Ko'prik u yozib olgan ma'lumotdan kadr tezligi, qotishlar va GPU yuklamasini o'lchaydi.	Сыграйте один раз с включённым Metal performance HUD, и Ko'prik по его записи измерит частоту кадров, подвисания и загрузку GPU.
+Slowest 1% of frames	Eng sekin 1% kadrlar	Самые медленные 1% кадров
+Hitches	Qotishlar	Подвисания
+GPU busy	GPU bandligi	Загрузка GPU
+Metal memory kept climbing: the graphics backend is likely leaking. Try D3DMetal.	Metal xotirasi to'xtovsiz o'sdi: grafika backendi xotirani oqizayotgan bo'lishi mumkin. D3DMetal'ni sinab ko'ring.	Память Metal постоянно росла: графический бэкенд, вероятно, теряет память. Попробуйте D3DMetal.
+Limited by the GPU: a lower resolution, MetalFX or lighter graphics settings help.	GPU chegarasi: pastroq ruxsat, MetalFX yoki yengilroq grafika sozlamalari yordam beradi.	Упор в GPU: помогут меньшее разрешение, MetalFX или более лёгкие настройки графики.
+Limited by the CPU side (game logic, Rosetta, Wine): settings that load the GPU cost little.	Protsessor tomoni chegarasi (o'yin mantig'i, Rosetta, Wine): GPU'ni yuklaydigan sozlamalar kam ta'sir qiladi.	Упор в процессор (логика игры, Rosetta, Wine): настройки, нагружающие GPU, почти ничего не стоят.
+Held at the display's refresh rate or a frame cap.	Displey yangilanish chastotasi yoki FPS chegarasida ushlab turildi.	Ограничено частотой обновления дисплея или лимитом кадров.
+%@ FPS	%@ FPS	%@ FPS

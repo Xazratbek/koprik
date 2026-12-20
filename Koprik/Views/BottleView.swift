@@ -440,7 +440,7 @@ struct ActivityView: View {
                             .monospacedDigit()
                             .foregroundStyle(process.cpuPercent > 80 ? .orange : .secondary)
                             .frame(width: 80, alignment: .trailing)
-                        Text(process.residentBytes, format: .byteCount(style: .memory))
+                        Text(process.memoryBytes, format: .byteCount(style: .memory))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(width: 80, alignment: .trailing)

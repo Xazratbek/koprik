@@ -117,9 +117,10 @@ public enum BottleWatcher {
         var pid: pid_t = 0
         guard posix_spawn(&pid, executable.path, &actions, &attributes, argv, environ) == 0 else { return }
         // Reaped when it ends, so it does not linger as a zombie while the app runs.
+        let child = pid
         Thread.detachNewThread {
             var status: Int32 = 0
-            while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+            while waitpid(child, &status, 0) == -1 && errno == EINTR {}
         }
     }
 }

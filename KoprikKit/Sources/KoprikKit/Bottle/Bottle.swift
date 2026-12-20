@@ -69,8 +69,12 @@ public struct Bottle: Sendable, Equatable, Identifiable {
     public func newLogURL(label: String) -> URL {
         let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "-")
-        let safeLabel = label.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }
-        return logs.appending(path: "\(stamp)-\(String(safeLabel)).log")
+        return logs.appending(path: "\(stamp)-\(Self.safeLogLabel(label)).log")
+    }
+
+    /// A launch's label as it appears at the end of its log's name.
+    public static func safeLogLabel(_ label: String) -> String {
+        String(label.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" })
     }
 }
 

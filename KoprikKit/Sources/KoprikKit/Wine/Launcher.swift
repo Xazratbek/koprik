@@ -335,30 +335,50 @@ public struct Launcher: Sendable {
     /// Writes the bottle's full-screen mode into Wine's Mac driver settings,
     /// once per change. The driver reads it when each program starts.
     private func applyDisplayMode(retinaByDefault: Bool) async {
-        let capture = (bottle.config.exclusiveFullscreen ?? true) ? "Y" : "N"
-        let retina = (bottle.config.highResolution ?? retinaByDefault) ? "Y" : "N"
-        let wanted = "capture=\(capture);retina=\(retina)"
+        let capture = bottle.config.exclusiveFullscreen ?? true
+        let retina = bottle.config.highResolution ?? retinaByDefault
+        let wanted = "capture=\(capture ? "Y" : "N");retina=\(retina ? "Y" : "N")"
         let marker = bottle.directory.appending(path: ".display-mode")
         if (try? String(contentsOf: marker, encoding: .utf8)) == wanted { return }
+        // One `reg import` instead of a `reg add` per value, each of which was
+        // a Wine process of its own: five took 1.9 s with the bottle running
+        // and 3.3 s without, the import 0.4 s and 1.9 s. It changes whenever
+        // a bottle switches between a game and an ordinary program (Steam).
+        let file = bottle.driveC.appending(path: "windows/temp/koprik-display-mode.reg")
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Self.displayModeRegistry(capture: capture, retina: retina).write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: file) }
         let environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Self.baseSettings(engine: engine, bottle: bottle))
-        let runner = WineRunner.forBottle(bottle, engine: engine)
-        let log = bottle.newLogURL(label: "display-mode")
-        let macDriver = "HKCU\\Software\\Wine\\Mac Driver"
-        let commands: [[String]] = [
-            ["reg", "add", macDriver, "/v", "CaptureDisplaysForFullscreen", "/t", "REG_SZ", "/d", capture, "/f"],
+        let status = try? await WineRunner.forBottle(bottle, engine: engine).run(
+            ["reg", "import", #"C:\windows\temp\koprik-display-mode.reg"#],
+            environment: environment,
+            logURL: bottle.newLogURL(label: "display-mode")
+        )
+        if status == 0 { try? wanted.write(to: marker, atomically: true, encoding: .utf8) }
+    }
+
+    /// The display mode as a file for `reg import`, in the plain-text
+    /// REGEDIT4 format (version 5 files are UTF-16 on Windows).
+    static func displayModeRegistry(capture: Bool, retina: Bool) -> String {
+        [
+            "REGEDIT4",
+            "",
+            #"[HKEY_CURRENT_USER\Software\Wine\Mac Driver]"#,
+            #""CaptureDisplaysForFullscreen"="\#(capture ? "Y" : "N")""#,
             // Retina: Wine draws at the panel's pixel resolution, and Windows
             // scales its interface to 200% (192 DPI) so it keeps its size.
-            ["reg", "add", macDriver, "/v", "RetinaMode", "/t", "REG_SZ", "/d", retina, "/f"],
-            ["reg", "add", "HKCU\\Control Panel\\Desktop", "/v", "LogPixels", "/t", "REG_DWORD", "/d", retina == "Y" ? "192" : "96", "/f"],
-            ["reg", "add", "HKCU\\Control Panel\\Desktop", "/v", "FontSmoothing", "/t", "REG_SZ", "/d", "2", "/f"],
-            ["reg", "add", "HKCU\\Control Panel\\Desktop", "/v", "FontSmoothingType", "/t", "REG_DWORD", "/d", "2", "/f"],
-        ]
-        var succeeded = true
-        for command in commands {
-            let status = try? await runner.run(command, environment: environment, logURL: log)
-            if status != 0 { succeeded = false }
-        }
-        if succeeded { try? wanted.write(to: marker, atomically: true, encoding: .utf8) }
+            #""RetinaMode"="\#(retina ? "Y" : "N")""#,
+            "",
+            #"[HKEY_CURRENT_USER\Control Panel\Desktop]"#,
+            #""LogPixels"=dword:\#(retina ? "000000c0" : "00000060")"#,
+            #""FontSmoothing"="2""#,
+            #""FontSmoothingType"=dword:00000002"#,
+            "",
+        ].joined(separator: "\r\n")
     }
 
     /// Tells NVIDIA's NGX loader that its core library is in system32, where
@@ -377,13 +397,19 @@ public struct Launcher: Sendable {
         guard let steam = SteamLibrary.steamDirectory(in: bottle) else {
             throw KoprikError.invalidArgument("Steam is not installed in this bottle.")
         }
-        if await BottleActivity.isProcessRunning(named: "steam.exe") {
+        // Steam in another bottle does not count (B45).
+        if await BottleActivity.isProcessRunning(named: "steam.exe", in: bottle) {
             BottleWatcher.ensureRunning(for: bottle)
             return
         }
 
-        // A webhelper left over from a crashed client blocks a new one (see B2 in docs/SINOV.md).
-        if await BottleActivity.isProcessRunning(named: "steamwebhelper.exe") { await stopAll() }
+        // A webhelper left over from a crashed client blocks a new one (see B2
+        // in docs/SINOV.md), and so can programs a dead server left behind (B9).
+        if await BottleActivity.isProcessRunning(named: "steamwebhelper.exe", in: bottle) {
+            await stopAll()
+        } else if !BottleActivity.isRunning(bottle) {
+            await BottleActivity.killOrphans(of: bottle)
+        }
 
         SteamLibrary.setGameOverlay(enabled: false, in: bottle)
         if !BottleActivity.isRunning(bottle) {
@@ -417,7 +443,7 @@ public struct Launcher: Sendable {
                 }
             }
             // Offline, or signed out: once the interface is up there is nothing more to wait for.
-            if helperSeen == nil, await BottleActivity.isProcessRunning(named: "steamwebhelper.exe") {
+            if helperSeen == nil, await BottleActivity.isProcessRunning(named: "steamwebhelper.exe", in: bottle) {
                 helperSeen = .now
             }
             if let helperSeen, ContinuousClock.now - helperSeen > .seconds(20) { return }
@@ -508,8 +534,8 @@ public struct Launcher: Sendable {
         let runner = WineRunner.forBottle(bottle, engine: engine)
         let log = bottle.newLogURL(label: "stop")
         _ = try? await runner.run(["taskkill", "/IM", executableName], environment: environment, logURL: log)
-        await BottleActivity.waitForProcess(named: executableName, toExitWithin: .seconds(10))
-        if await BottleActivity.isProcessRunning(named: executableName) {
+        await BottleActivity.waitForProcess(named: executableName, in: bottle, toExitWithin: .seconds(10))
+        if await BottleActivity.isProcessRunning(named: executableName, in: bottle) {
             _ = try? await runner.run(["taskkill", "/F", "/IM", executableName], environment: environment, logURL: log)
         }
     }
@@ -756,32 +782,64 @@ public enum BottleActivity {
         try? backend.rawValue.write(to: backendFile(of: bottle), atomically: true, encoding: .utf8)
     }
 
-    /// Windows processes visible on this Mac, as Wine reports them in `ps`:
-    /// their command line starts with a Windows path such as `C:\...`.
+    /// Windows processes running on this Mac: Wine writes their Windows
+    /// command line, such as `C:\...`, where `ps` shows a process's command.
     public static func windowsProcesses() async -> [WindowsProcess] {
-        guard let result = try? await ProcessRunner.run(
-            URL(fileURLWithPath: "/bin/ps"), arguments: ["-axo", "pid=,rss=,pcpu=,etime=,command="]
-        ) else { return [] }
-        return result.stdout.split(separator: "\n").compactMap { line in
-            let fields = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
-            guard fields.count == 5, let pid = Int32(fields[0]) else { return nil }
-            let command = String(fields[4])
-            let isWindowsPath = command.count > 3 && command.dropFirst().hasPrefix(":\\") && command.first?.isLetter == true
-            // Programs Wine was given a Unix path for keep it in their command line.
-            let isUnixPathInAPrefix = command.hasPrefix("/") && command.contains("/drive_c/")
-                && command.range(of: ".exe", options: .caseInsensitive) != nil
-            guard isWindowsPath || isUnixPathInAPrefix else { return nil }
-            let path = command.range(of: ".exe", options: .caseInsensitive).map { String(command[..<$0.upperBound]) } ?? command
-            let name = path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? path
+        let now = Date.now.timeIntervalSince1970
+        let entries = ProcessTable.entries().sorted { $0.pid < $1.pid }
+        ProcessTable.keepSamples(for: Set(entries.map(\.pid)))
+        return entries.compactMap { entry in
+            guard let path = windowsExecutable(inCommand: entry.command) else { return nil }
+            let usage = ProcessTable.usage(of: entry.pid)
             return WindowsProcess(
-                pid: pid,
-                name: name,
+                pid: entry.pid,
+                name: path.split(whereSeparator: { $0 == "\\" || $0 == "/" }).last.map(String.init) ?? path,
                 path: path,
-                residentBytes: (Int64(fields[1]) ?? 0) * 1024,
-                cpuPercent: Double(fields[2]) ?? 0,
-                elapsed: String(fields[3])
+                residentBytes: usage?.residentBytes ?? 0,
+                memoryBytes: usage?.footprintBytes ?? 0,
+                cpuPercent: usage.map {
+                    ProcessTable.cpuPercent(pid: entry.pid, started: entry.started, cpuNanoseconds: $0.cpuNanoseconds, now: now)
+                } ?? 0,
+                elapsed: ProcessTable.elapsedText(now - entry.started),
+                workingDirectory: ProcessTable.workingDirectory(of: entry.pid)
             )
         }
+    }
+
+    /// The executable a Windows process runs, from its command line, or nil
+    /// for any other process.
+    static func windowsExecutable(inCommand command: String) -> String? {
+        let isWindowsPath = command.count > 3 && command.dropFirst().hasPrefix(":\\") && command.first?.isLetter == true
+        // Programs Wine was given a Unix path for keep it in their command line.
+        let isUnixPathInAPrefix = command.hasPrefix("/") && command.contains("/drive_c/")
+            && command.range(of: ".exe", options: .caseInsensitive) != nil
+        guard isWindowsPath || isUnixPathInAPrefix else { return nil }
+        return command.range(of: ".exe", options: .caseInsensitive).map { String(command[..<$0.upperBound]) } ?? command
+    }
+
+    /// The Windows processes that may belong to the bottle. Wine gives a
+    /// program the working folder it was started in and its own services
+    /// one in system32, so a process working inside another bottle is
+    /// another bottle's; one working outside every bottle (a program opened
+    /// from a Mac folder) cannot be told apart and counts for each. Steam
+    /// running in one bottle was taken to be running in all of them, and a
+    /// Steam game in another bottle then started without its client (B45).
+    public static func windowsProcesses(in bottle: Bottle) async -> [WindowsProcess] {
+        guard isRunning(bottle) else { return [] }
+        return filter(await windowsProcesses(), to: bottle)
+    }
+
+    /// Of a process list already taken, the processes that may belong to the bottle.
+    public static func filter(_ processes: [WindowsProcess], to bottle: Bottle) -> [WindowsProcess] {
+        let own = Sandbox.realPath(bottle.directory.path) + "/"
+        let bottles = Sandbox.realPath(bottle.directory.deletingLastPathComponent().path) + "/"
+        return processes.filter { belongs($0, toBottleAt: own, among: bottles) }
+    }
+
+    static func belongs(_ process: WindowsProcess, toBottleAt own: String, among bottles: String) -> Bool {
+        let places = [process.workingDirectory, process.path.hasPrefix("/") ? process.path : nil].compactMap { $0 }
+        if places.contains(where: { ($0 + "/").hasPrefix(own) }) { return true }
+        return !places.contains { $0.hasPrefix(bottles) }
     }
 
     /// Kills Windows processes of this bottle that no wineserver looks after.
@@ -791,32 +849,22 @@ public enum BottleActivity {
     /// new server cannot see them. They are recognised by a working directory
     /// inside the bottle's prefix.
     public static func killOrphans(of bottle: Bottle) async {
-        let pids = await windowsProcesses().map(\.pid)
-        guard !pids.isEmpty,
-              let result = try? await ProcessRunner.run(
-                URL(fileURLWithPath: "/usr/sbin/lsof"),
-                arguments: ["-a", "-d", "cwd", "-p", pids.map(String.init).joined(separator: ","), "-Fpn"]
-              ) else { return }
-        let prefix = bottle.prefix.standardizedFileURL.path
-        var current: pid_t?
-        for line in result.stdout.split(separator: "\n") {
-            if line.hasPrefix("p") {
-                current = pid_t(line.dropFirst())
-            } else if line.hasPrefix("n"), let pid = current, String(line.dropFirst()).hasPrefix(prefix) {
-                kill(pid, SIGKILL)
+        let prefix = Sandbox.realPath(bottle.prefix.path) + "/"
+        for process in await windowsProcesses() {
+            if let directory = process.workingDirectory, (directory + "/").hasPrefix(prefix) {
+                kill(process.pid, SIGKILL)
             }
         }
     }
 
-    public static func isProcessRunning(named name: String) async -> Bool {
-        await windowsProcesses().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    public static func isProcessRunning(named name: String, in bottle: Bottle) async -> Bool {
+        await windowsProcesses(in: bottle).contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
-    public static func waitForProcess(named name: String, toExitWithin timeout: Duration) async {
+    public static func waitForProcess(named name: String, in bottle: Bottle, toExitWithin timeout: Duration) async {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
-            let alive = await windowsProcesses().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
-            if !alive { return }
+            if await !isProcessRunning(named: name, in: bottle) { return }
             try? await Task.sleep(for: .milliseconds(500))
         }
     }
@@ -827,8 +875,13 @@ public struct WindowsProcess: Sendable, Equatable, Identifiable {
     public var name: String
     public var path: String
     public var residentBytes: Int64
+    /// Memory as Activity Monitor counts it, Metal's allocations included.
+    public var memoryBytes: Int64
     public var cpuPercent: Double
     public var elapsed: String
+    /// Where the process works: inside its bottle for Wine's services and
+    /// programs installed there.
+    public var workingDirectory: String?
 
     public var id: Int32 { pid }
 }

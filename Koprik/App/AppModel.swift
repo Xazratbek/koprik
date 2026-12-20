@@ -263,6 +263,8 @@ final class AppModel {
         sidebarSelection = .settings
     }
     var engines: [Engine] = []
+    /// What each installed engine lacks because a library it links to is missing (B44).
+    var engineProblems: [String: [EngineHealth.Problem]] = [:]
     var bottles: [Bottle] = []
     var programsByBottle: [UUID: [Program]] = [:]
     var isLoaded = false
@@ -343,7 +345,7 @@ final class AppModel {
     }
 
     var preferredEngine: Engine? {
-        engines.first(where: \.manifest.d3dmetalCapable) ?? engines.first
+        EngineStore.preferred(among: engines)
     }
 
     var needsOnboarding: Bool {
@@ -366,6 +368,14 @@ final class AppModel {
     func reload() async {
         rosettaAvailable = await Rosetta.isAvailable()
         engines = (try? await engineStore.installed()) ?? []
+        // Reads the headers of a few hundred libraries: off the main actor, and startup does not wait for it.
+        let installed = engines
+        Task { [weak self] in
+            let problems = await Task.detached(priority: .utility) {
+                Dictionary(installed.map { ($0.id, EngineHealth.problems(in: $0)) }) { first, _ in first }
+            }.value
+            self?.engineProblems = problems
+        }
         bottles = (try? await bottleStore.all()) ?? []
         for bottle in bottles {
             programsByBottle[bottle.id] = await programStore.programs(in: bottle)
@@ -398,13 +408,16 @@ final class AppModel {
         for bottle in bottles where running.contains(bottle.id) {
             BottleWatcher.ensureRunning(for: bottle)
         }
-        let paths = current.map { $0.path.lowercased() }
+        // Each bottle's own processes: Steam running in one bottle is not Steam in another (B45).
+        var pathsByBottle: [UUID: [String]] = [:]
+        for bottle in bottles where running.contains(bottle.id) {
+            pathsByBottle[bottle.id] = BottleActivity.filter(current, to: bottle).map { $0.path.lowercased() }
+        }
 
         var active: Set<String> = []
-        for item in allItems where running.contains(item.bottle.id) {
-            if let needle = Self.processNeedle(for: item), paths.contains(where: { $0.contains(needle) }) {
-                active.insert(item.id)
-            }
+        for item in allItems {
+            guard let paths = pathsByBottle[item.bottle.id], let needle = Self.processNeedle(for: item) else { continue }
+            if paths.contains(where: { $0.contains(needle) }) { active.insert(item.id) }
         }
         for id in active where runningSince[id] == nil {
             runningSince[id] = .now
@@ -419,12 +432,19 @@ final class AppModel {
                 await reloadPrograms(of: item.bottle)
             }
         }
-        // New games appear while Steam is open; pick them up without a manual refresh.
-        for bottle in bottles where running.contains(bottle.id) {
-            let fresh = await programStore.programs(in: bottle)
-            if fresh != programsByBottle[bottle.id] { programsByBottle[bottle.id] = fresh }
+        // New games appear while Steam is open; pick them up without a manual
+        // refresh, every 10 s rather than on every poll: a scan reads every
+        // shortcut and Steam manifest of the bottle, while a game is running.
+        activityTicks += 1
+        if activityTicks % 5 == 0 {
+            for bottle in bottles where running.contains(bottle.id) {
+                let fresh = await programStore.programs(in: bottle)
+                if fresh != programsByBottle[bottle.id] { programsByBottle[bottle.id] = fresh }
+            }
         }
     }
+
+    @ObservationIgnored private var activityTicks = 0
 
     /// A lowercased fragment that a process path must contain to belong to the item.
     private static func processNeedle(for item: LibraryItem) -> String? {
@@ -588,7 +608,7 @@ final class AppModel {
     func makeFullScreen(_ item: LibraryItem) async {
         guard let engine = engine(for: item.bottle) else { return }
         let running = Self.processNeedle(for: item).flatMap { needle in
-            processes.first { $0.path.lowercased().contains(needle) }
+            BottleActivity.filter(processes, to: item.bottle).first { $0.path.lowercased().contains(needle) }
         }
         guard let name = running?.name ?? item.program.mainExecutable(in: item.bottle)?.lastPathComponent,
               await Launcher(bottle: item.bottle, engine: engine).makeFullScreen(programNamed: name)
@@ -612,6 +632,12 @@ final class AppModel {
 
     func isRunning(_ item: LibraryItem) -> Bool {
         runningSince[item.id] != nil
+    }
+
+    /// How the item ran the last time it was played with the Metal HUD on.
+    func performance(of item: LibraryItem) async -> PerformanceReport? {
+        let (bottle, label) = (item.bottle, item.program.name)
+        return await Task.detached(priority: .utility) { PerformanceReport.latest(in: bottle, label: label)?.report }.value
     }
 
     func launch(_ item: LibraryItem, overrides: LaunchSettings = LaunchSettings()) {
@@ -638,6 +664,12 @@ final class AppModel {
     func run(file: URL, arguments: [String] = [], in bottle: Bottle, overrides: LaunchSettings = LaunchSettings()) {
         guard let engine = engine(for: bottle) else { return }
         Task {
+            // A program of the library opened by its file runs with its own settings, and its play time counts.
+            if var program = await programStore.program(startedBy: file, in: bottle) {
+                program.arguments += arguments
+                launch(LibraryItem(bottle: bottle, program: program), overrides: overrides)
+                return
+            }
             do {
                 let launch = try await Launcher(bottle: bottle, engine: engine)
                     .launch(.file(file, arguments: arguments), overrides: overrides)

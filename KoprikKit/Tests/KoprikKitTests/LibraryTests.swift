@@ -267,6 +267,26 @@ import Testing
         #expect(await store.programs(in: bottle, includeHidden: true).count == 1)
     }
 
+    /// `koprik run <bottle> <path>` ignored what was saved for the program at
+    /// that path and chose DXMT over a saved D3DMetal (docs/SINOV.md, B42).
+    @Test func findsTheProgramAFileStarts() async throws {
+        let scratch = try Scratch()
+        let bottle = try makeBottle(scratch)
+        let store = ProgramStore()
+        var program = try await store.pin(executable: bottle.driveC.appending(path: "app/tool.exe"), in: bottle)
+        program.settings.backend = .d3dmetal
+        try await store.save(program, in: bottle)
+
+        #expect(await store.program(startedBy: bottle.driveC.appending(path: "app/tool.exe"), in: bottle)?.id == program.id)
+        // Through the drive link and in another case it is the same file.
+        let viaDrive = bottle.prefix.appending(path: "dosdevices/c:/APP/Tool.exe")
+        #expect(await store.program(startedBy: viaDrive, in: bottle)?.settings.backend == .d3dmetal)
+
+        try Data().write(to: bottle.driveC.appending(path: "app/other.exe"))
+        #expect(await store.program(startedBy: bottle.driveC.appending(path: "app/other.exe"), in: bottle) == nil)
+        #expect(await store.program(startedBy: bottle.driveC.appending(path: "app/notes.txt"), in: bottle) == nil)
+    }
+
     @Test func findsSteamGamesFromManifests() async throws {
         let scratch = try Scratch()
         let bottle = try makeBottle(scratch)

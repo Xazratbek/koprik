@@ -293,6 +293,35 @@ public struct Winetricks: Sendable {
         return scriptFile
     }
 
+    /// What winetricks runs with. In an isolated bottle every Windows program
+    /// it starts runs in the bottle's sandbox, as when the bottle is used
+    /// otherwise; winetricks itself, a shell script that downloads and
+    /// unpacks with curl and cabextract, runs outside it (it used to start
+    /// Wine outside the sandbox as well; docs/SINOV.md, B47).
+    func environment(for bottle: Bottle, engine: Engine) throws -> [String: String] {
+        var environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Launcher.baseSettings(engine: engine, bottle: bottle))
+        environment["WINE"] = engine.wineBinary.path
+        environment["WINESERVER"] = engine.wineserverBinary.path
+        environment["PATH"] = engine.binDirectory.path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["W_OPT_UNATTENDED"] = "1"
+        if let profile = WineRunner.forBottle(bottle, engine: engine).sandboxProfile {
+            let folder = paths.cache.appending(path: "sandbox/\(bottle.id.uuidString)", directoryHint: .isDirectory)
+            let wrappers = try Sandbox.wrappers(profile: profile, engine: engine, in: folder)
+            environment["WINE"] = wrappers.wine.path
+            environment["WINE64"] = wrappers.wine.path
+            environment["WINESERVER"] = wrappers.wineserver.path
+            // Read only to tell the binaries' architecture, which a script has
+            // none of: winetricks then looked for a "wine64" beside the wrapper.
+            environment["WINE_BIN"] = engine.wineBinary.path
+            environment["WINESERVER_BIN"] = engine.wineserverBinary.path
+            // Wine's other launchers (wineboot, winecfg) would start it outside the sandbox.
+            environment["PATH"] = folder.path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            // Its downloads go where the sandbox lets Wine read them (~/.cache is shut).
+            environment["XDG_CACHE_HOME"] = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches").path
+        }
+        return environment
+    }
+
     /// Installs verbs into the bottle, unattended. Returns the log file.
     @discardableResult
     public func run(verbs: [String], bottle: Bottle, engine: Engine) async throws -> URL {
@@ -301,30 +330,15 @@ public struct Winetricks: Sendable {
             throw KoprikError.invalidArgument("winetricks needs \(missing.joined(separator: ", ")). Install with: brew install \(missing.joined(separator: " "))")
         }
         let script = try await ensureScript()
-        var environment = WineEnvironment.build(engine: engine, prefix: bottle.prefix, settings: Launcher.baseSettings(engine: engine, bottle: bottle))
-        environment["WINE"] = engine.wineBinary.path
-        environment["WINESERVER"] = engine.wineserverBinary.path
-        environment["PATH"] = engine.binDirectory.path + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        environment["W_OPT_UNATTENDED"] = "1"
-
         let log = bottle.newLogURL(label: "winetricks-" + verbs.joined(separator: "-"))
-        let manager = FileManager.default
-        try manager.createDirectory(at: bottle.logs, withIntermediateDirectories: true)
-        manager.createFile(atPath: log.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: log)
-        defer { try? handle.close() }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [script.path, "-q"] + verbs
-        process.environment = environment
-        process.standardOutput = handle
-        process.standardError = handle
-        process.standardInput = FileHandle.nullDevice
-        let status: Int32 = try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-            do { try process.run() } catch { continuation.resume(throwing: error) }
-        }
+        // posix_spawn with the output in the log, as for Wine itself: Foundation's
+        // Process hung in the command-line tool (B13), and wineserver keeps pipes open.
+        let status = try await WineRunner(engine: engine).runTool(
+            URL(fileURLWithPath: "/bin/sh"),
+            arguments: [script.path, "-q"] + verbs,
+            environment: try environment(for: bottle, engine: engine),
+            logURL: log
+        )
         guard status == 0 else {
             throw KoprikError.commandFailed(command: "winetricks \(verbs.joined(separator: " "))", status: status, output: BottleStore.tail(of: log))
         }

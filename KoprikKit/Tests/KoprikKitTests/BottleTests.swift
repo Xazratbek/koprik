@@ -196,3 +196,64 @@ import Testing
         }
     }
 }
+
+@Suite struct LauncherTests {
+    /// The display mode is written by one `reg import`, a single Wine process,
+    /// and only when it changed (docs/SINOV.md, B43).
+    @Test func displayModeIsOneImportAndOnlyWhenItChanges() async throws {
+        let scratch = try Scratch()
+        let engine = try await scratch.installFakeEngine()
+        let bottle = try await BottleStore(paths: scratch.paths).create(name: "B", engine: engine, windowsVersion: .win10)
+        let callsLog = bottle.prefix.appending(path: "calls.log")
+        try FileManager.default.removeItem(at: callsLog)
+
+        let launcher = Launcher(bottle: bottle, engine: engine)
+        for _ in 0..<2 {
+            try await launcher.launch(.command("notepad", arguments: [])).process.waitUntilExit()
+        }
+        let calls = try String(contentsOf: callsLog, encoding: .utf8).split(separator: "\n").map(String.init)
+        // The fake wine's `echo` reads the "\t" of "\temp" as a tab, so the import is matched by its ends.
+        #expect(calls.count == 3)
+        #expect(calls.first?.hasPrefix(#"reg import C:\windows"#) == true && calls.first?.hasSuffix(#"\koprik-display-mode.reg"#) == true)
+        #expect(calls.dropFirst() == ["notepad", "notepad"])
+        #expect(try String(contentsOf: bottle.directory.appending(path: ".display-mode"), encoding: .utf8) == "capture=Y;retina=Y")
+        // The file is gone once imported.
+        #expect(!FileManager.default.fileExists(atPath: bottle.driveC.appending(path: "windows/temp/koprik-display-mode.reg").path))
+    }
+
+    @Test func displayModeRegistryFile() {
+        let game = Launcher.displayModeRegistry(capture: true, retina: false)
+        #expect(game.hasPrefix("REGEDIT4\r\n\r\n[HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]\r\n"))
+        #expect(game.contains("\"CaptureDisplaysForFullscreen\"=\"Y\"\r\n\"RetinaMode\"=\"N\"\r\n"))
+        #expect(game.contains("\"LogPixels\"=dword:00000060\r\n"))
+        let sharp = Launcher.displayModeRegistry(capture: false, retina: true)
+        #expect(sharp.contains("\"CaptureDisplaysForFullscreen\"=\"N\""))
+        #expect(sharp.contains("\"LogPixels\"=dword:000000c0"))
+        #expect(!sharp.contains("\n\n"))
+    }
+}
+
+@Suite struct WinetricksTests {
+    /// winetricks started Wine outside an isolated bottle's sandbox; now
+    /// every Wine process it starts goes through the sandbox, and the
+    /// stand-ins sit where the bottle's programs cannot rewrite them.
+    @Test func anIsolatedBottlesWineRunsInItsSandbox() async throws {
+        let scratch = try Scratch()
+        let engine = try await scratch.installFakeEngine()
+        var bottle = try await BottleStore(paths: scratch.paths).create(name: "Iso", engine: engine, windowsVersion: .win10)
+        let winetricks = Winetricks(paths: scratch.paths)
+        #expect(try winetricks.environment(for: bottle, engine: engine)["WINE"] == engine.wineBinary.path)
+
+        bottle.config.isolation = .files
+        let environment = try winetricks.environment(for: bottle, engine: engine)
+        let wine = try #require(environment["WINE"])
+        #expect(wine.hasPrefix(scratch.paths.cache.path) && !wine.hasPrefix(bottle.directory.path))
+        let script = try String(contentsOfFile: wine, encoding: .utf8)
+        #expect(script.hasPrefix("#!/bin/sh\nWINESERVER='\(engine.wineserverBinary.path)' exec /usr/bin/sandbox-exec -f '"))
+        #expect(script.hasSuffix("'\(engine.wineBinary.path)' \"$@\"\n"))
+        let profile = URL(fileURLWithPath: wine).deletingLastPathComponent().appending(path: "profile.sb")
+        #expect(try String(contentsOf: profile, encoding: .utf8) == Sandbox.profile(for: bottle, engine: engine, isolation: .files))
+        #expect(environment["WINESERVER"]?.hasSuffix("/wineserver") == true)
+        #expect(environment["XDG_CACHE_HOME"]?.hasSuffix("/Library/Caches") == true)
+    }
+}

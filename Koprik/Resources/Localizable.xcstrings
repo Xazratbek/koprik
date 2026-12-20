@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ FPS": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ FPS"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ FPS"
+          }
+        }
+      }
+    },
     "%@ has no window open.": {
       "localizations": {
         "uz": {
@@ -1505,6 +1521,22 @@
         }
       }
     },
+    "GPU busy": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPU bandligi"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка GPU"
+          }
+        }
+      }
+    },
     "Game stores": {
       "localizations": {
         "uz": {
@@ -1633,6 +1665,22 @@
         }
       }
     },
+    "Held at the display's refresh rate or a frame cap.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Displey yangilanish chastotasi yoki FPS chegarasida ushlab turildi."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ограничено частотой обновления дисплея или лимитом кадров."
+          }
+        }
+      }
+    },
     "Hide from Library": {
       "localizations": {
         "uz": {
@@ -1661,6 +1709,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Режим высокого разрешения (Retina)"
+          }
+        }
+      }
+    },
+    "Hitches": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Qotishlar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подвисания"
           }
         }
       }
@@ -2145,6 +2209,38 @@
         }
       }
     },
+    "Libraries this engine needs are missing, so these do not work: %@. Use the gaming engine or a newer build of this one.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu dvigatelga kerakli kutubxonalar topilmadi, shuning uchun quyidagilar ishlamaydi: %@. O'yin dvigatelidan yoki shu dvigatelning yangiroq build'idan foydalaning."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не найдены библиотеки, нужные этому движку, поэтому не работают: %@. Используйте игровой движок или более новую сборку этого."
+          }
+        }
+      }
+    },
+    "Libraries this engine needs are missing. Use the gaming engine or a newer build of this one.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu dvigatelga kerakli kutubxonalar topilmadi. O'yin dvigatelidan yoki shu dvigatelning yangiroq build'idan foydalaning."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не найдены библиотеки, нужные этому движку. Используйте игровой движок или более новую сборку этого."
+          }
+        }
+      }
+    },
     "Library": {
       "localizations": {
         "uz": {
@@ -2157,6 +2253,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Библиотека"
+          }
+        }
+      }
+    },
+    "Limited by the CPU side (game logic, Rosetta, Wine): settings that load the GPU cost little.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protsessor tomoni chegarasi (o'yin mantig'i, Rosetta, Wine): GPU'ni yuklaydigan sozlamalar kam ta'sir qiladi."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Упор в процессор (логика игры, Rosetta, Wine): настройки, нагружающие GPU, почти ничего не стоят."
+          }
+        }
+      }
+    },
+    "Limited by the GPU: a lower resolution, MetalFX or lighter graphics settings help.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPU chegarasi: pastroq ruxsat, MetalFX yoki yengilroq grafika sozlamalari yordam beradi."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Упор в GPU: помогут меньшее разрешение, MetalFX или более лёгкие настройки графики."
           }
         }
       }
@@ -2269,6 +2397,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Metal Performance HUD (занимает клавишу D)"
+          }
+        }
+      }
+    },
+    "Metal memory kept climbing: the graphics backend is likely leaking. Try D3DMetal.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metal xotirasi to'xtovsiz o'sdi: grafika backendi xotirani oqizayotgan bo'lishi mumkin. D3DMetal'ni sinab ko'ring."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Память Metal постоянно росла: графический бэкенд, вероятно, теряет память. Попробуйте D3DMetal."
           }
         }
       }
@@ -2801,6 +2945,22 @@
         }
       }
     },
+    "Performance": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unumdorlik"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Производительность"
+          }
+        }
+      }
+    },
     "Plain Wine": {
       "localizations": {
         "uz": {
@@ -2845,6 +3005,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Запустить с"
+          }
+        }
+      }
+    },
+    "Play once with the Metal performance HUD on and Ko'prik measures the frame rate, hitches and GPU load from what it records.": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir marta Metal performance HUD yoqilgan holda o'ynang: Ko'prik u yozib olgan ma'lumotdan kadr tezligi, qotishlar va GPU yuklamasini o'lchaydi."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сыграйте один раз с включённым Metal performance HUD, и Ko'prik по его записи измерит частоту кадров, подвисания и загрузку GPU."
           }
         }
       }
@@ -3697,6 +3873,22 @@
         }
       }
     },
+    "Slowest 1% of frames": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eng sekin 1% kadrlar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Самые медленные 1% кадров"
+          }
+        }
+      }
+    },
     "Snapshots": {
       "localizations": {
         "uz": {
@@ -4113,6 +4305,22 @@
         }
       }
     },
+    "TrueType fonts": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TrueType shriftlari"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "шрифты TrueType"
+          }
+        }
+      }
+    },
     "Try another search.": {
       "localizations": {
         "uz": {
@@ -4273,6 +4481,22 @@
         }
       }
     },
+    "Vulkan (DXVK)": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vulkan (DXVK)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vulkan (DXVK)"
+          }
+        }
+      }
+    },
     "Welcome to Ko'prik": {
       "localizations": {
         "uz": {
@@ -4429,6 +4653,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wine с патчами CrossOver, DXMT, DXVK и MoltenVK. Единственный вариант, на котором работает D3DMetal. 480 МБ."
+          }
+        }
+      }
+    },
+    "game controllers": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "o'yin kontrollerlari"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "игровые контроллеры"
+          }
+        }
+      }
+    },
+    "secure connections (HTTPS)": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "xavfsiz ulanishlar (HTTPS)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "защищённые соединения (HTTPS)"
+          }
+        }
+      }
+    },
+    "video and audio in games": {
+      "localizations": {
+        "uz": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "o'yinlardagi video va ovoz"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "видео и звук в играх"
           }
         }
       }

@@ -33,11 +33,20 @@ public actor EngineStore {
         return engine
     }
 
-    /// The engine to use when the caller did not name one: the newest
-    /// D3DMetal-capable build, otherwise the newest of any kind.
+    /// The engine to use when the caller did not name one.
     public func preferred() throws -> Engine? {
-        let engines = try installed()
-        return engines.first(where: \.manifest.d3dmetalCapable) ?? engines.first
+        Self.preferred(among: try installed())
+    }
+
+    /// The newest engine with Apple's D3DMetal imported, the only kind that
+    /// runs DirectX 12 games; else the newest D3DMetal-capable build, which
+    /// can take the toolkit later; else the newest of any kind. Installing a
+    /// newer engine without the toolkit then does not take DirectX 12 away
+    /// from new bottles (docs/SINOV.md, B46). `engines` are newest first, as `installed()` lists them.
+    public static func preferred(among engines: [Engine]) -> Engine? {
+        engines.first { Graphics.capabilities(of: $0).d3dmetal }
+            ?? engines.first(where: \.manifest.d3dmetalCapable)
+            ?? engines.first
     }
 
     // MARK: Installing

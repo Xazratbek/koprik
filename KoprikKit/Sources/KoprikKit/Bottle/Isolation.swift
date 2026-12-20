@@ -101,6 +101,35 @@ public enum Sandbox {
     }
 }
 
+extension Sandbox {
+    /// Stand-ins for `wine` and `wineserver` that start them inside a
+    /// profile, for tools that run Wine by a path they are given, as
+    /// winetricks does through WINE and WINESERVER.
+    ///
+    /// They are written to `folder`, which must lie outside everything the
+    /// profile lets Windows programs write: a program that could rewrite them
+    /// would run outside the sandbox the next time the tool starts. The
+    /// bottle's own folder is therefore out.
+    public static func wrappers(profile: String, engine: Engine, in folder: URL) throws -> (wine: URL, wineserver: URL) {
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let profileFile = folder.appending(path: "profile.sb")
+        try profile.write(to: profileFile, atomically: true, encoding: .utf8)
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
+        func wrapper(_ name: String, starting binary: URL, environment: String = "") throws -> URL {
+            let file = folder.appending(path: name)
+            try "#!/bin/sh\n\(environment)exec \(executable.path) -f \(quoted(profileFile.path)) \(quoted(binary.path)) \"$@\"\n"
+                .write(to: file, atomically: true, encoding: .utf8)
+            try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+            return file
+        }
+        // Inside the sandbox Wine may start nothing but the engine's own
+        // binaries, so the server it starts is the real one, not the stand-in.
+        let wine = try wrapper("wine", starting: engine.wineBinary, environment: "WINESERVER=\(quoted(engine.wineserverBinary.path)) ")
+        return (wine, try wrapper("wineserver", starting: engine.wineserverBinary))
+    }
+}
+
 extension WineRunner {
     /// A runner for the bottle that wraps every Wine process in the bottle's sandbox when it is isolated.
     public static func forBottle(_ bottle: Bottle, engine: Engine) -> WineRunner {

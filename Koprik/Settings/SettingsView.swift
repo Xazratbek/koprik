@@ -175,6 +175,9 @@ struct EnginesSettingsPane: View {
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if let problems = model.engineProblems[engine.id], !problems.isEmpty {
+                            EngineProblemsNote(problems: problems)
+                        }
                     }
                 }
             } header: {
@@ -353,5 +356,38 @@ struct AboutSettingsPane: View {
             }
         }
         .settingsPaneStyle()
+    }
+}
+
+/// Shown under an engine whose libraries link to files this Mac lacks, so
+/// Wine runs on it without fonts, HTTPS, controllers or video (B44).
+struct EngineProblemsNote: View {
+    let problems: [EngineHealth.Problem]
+
+    var body: some View {
+        let features = EngineHealth.brokenFeatures(problems).map(\.localizedTitle)
+        Label {
+            if features.isEmpty {
+                Text("Libraries this engine needs are missing. Use the gaming engine or a newer build of this one.")
+            } else {
+                Text("Libraries this engine needs are missing, so these do not work: \(features.formatted(.list(type: .and))). Use the gaming engine or a newer build of this one.")
+            }
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .font(.caption)
+        .help(Text(verbatim: problems.map { "\($0.library) needs \($0.missing)" }.joined(separator: "\n")))
+    }
+}
+
+extension EngineHealth.Feature {
+    var localizedTitle: String {
+        switch self {
+        case .fonts: String(localized: "TrueType fonts")
+        case .secureConnections: String(localized: "secure connections (HTTPS)")
+        case .controllers: String(localized: "game controllers")
+        case .media: String(localized: "video and audio in games")
+        case .vulkan: String(localized: "Vulkan (DXVK)")
+        }
     }
 }

@@ -139,6 +139,18 @@ public struct WineRunner: Sendable {
             .waitUntilExit()
     }
 
+    /// Runs a tool that starts Wine itself, such as winetricks, to the end,
+    /// with its output in `logURL`. The tool runs outside the bottle's
+    /// sandbox, since it needs the shell, curl and cabextract: whatever runs
+    /// Windows code must reach the sandbox through the Wine paths it is given
+    /// (`Sandbox.wrappers`).
+    @discardableResult
+    public func runTool(_ executable: URL, arguments: [String], environment: [String: String], logURL: URL) async throws -> Int32 {
+        try await start(executable, arguments: arguments, environment: environment,
+                        workingDirectory: nil, logURL: logURL, sandboxed: false)
+            .waitUntilExit()
+    }
+
     /// Arguments that open a file from the Mac file system in Wine.
     ///
     /// `start /unix` accepts a Unix path and applies Windows file associations,
@@ -159,7 +171,8 @@ public struct WineRunner: Sendable {
         arguments: [String],
         environment: [String: String],
         workingDirectory: URL?,
-        logURL: URL
+        logURL: URL,
+        sandboxed: Bool = true
     ) throws -> WineProcess {
         let manager = FileManager.default
         guard manager.isExecutableFile(atPath: executable.path) else {
@@ -190,13 +203,13 @@ public struct WineRunner: Sendable {
         posix_spawn_file_actions_adddup2(&actions, log, 1)
         posix_spawn_file_actions_adddup2(&actions, log, 2)
         if let workingDirectory {
-            posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.path)
+            posix_spawn_file_actions_addchdir(&actions, workingDirectory.path)
         }
 
         // In an isolated bottle the process starts inside the sandbox, and so does everything it starts.
         var program = executable
         var commandLine = [executable.path] + arguments
-        if let sandboxProfile {
+        if sandboxed, let sandboxProfile {
             program = Sandbox.executable
             commandLine = [Sandbox.executable.path, "-p", sandboxProfile, executable.path] + arguments
         }

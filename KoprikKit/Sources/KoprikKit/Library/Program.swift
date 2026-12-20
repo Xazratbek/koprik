@@ -136,6 +136,28 @@ public actor ProgramStore {
         programs(in: bottle, includeHidden: true).first { $0.id == id }
     }
 
+    /// The library program that a file on the Mac starts, if the file is
+    /// one: an executable the library lists, or the main executable of an
+    /// installed store game. A program started by its path (`koprik run
+    /// <bottle> <path>`, a file opened in a bottle) then runs with the
+    /// settings saved for it rather than the bottle's alone.
+    public func program(startedBy file: URL, in bottle: Bottle) -> Program? {
+        guard file.pathExtension.lowercased() == "exe" else { return nil }
+        // Through dosdevices/c: or with different case, it is still the same file.
+        func key(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() }
+        let wanted = key(file)
+        return programs(in: bottle, includeHidden: true).first { program in
+            switch program.kind {
+            case .executable:
+                return program.executableURL(in: bottle).map(key) == wanted
+            case .steam, .epic, .gog:
+                // Finding a game's main executable reads its folder, so only the game the file is in.
+                guard wanted.hasPrefix(key(URL(fileURLWithPath: program.location)) + "/") else { return false }
+                return program.mainExecutable(in: bottle).map(key) == wanted
+            }
+        }
+    }
+
     /// Stores a program's record, or removes the file when nothing user-made is left in it.
     @discardableResult
     public func save(_ program: Program, in bottle: Bottle) throws -> Program {

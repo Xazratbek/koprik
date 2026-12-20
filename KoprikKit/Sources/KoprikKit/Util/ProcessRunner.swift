@@ -46,7 +46,7 @@ public enum ProcessRunner {
         posix_spawn_file_actions_adddup2(&actions, outputPipe[1], 1)
         posix_spawn_file_actions_adddup2(&actions, errorPipe[1], 2)
         if let currentDirectory {
-            posix_spawn_file_actions_addchdir_np(&actions, currentDirectory.path)
+            posix_spawn_file_actions_addchdir(&actions, currentDirectory.path)
         }
 
         let variables = environment ?? ProcessInfo.processInfo.environment

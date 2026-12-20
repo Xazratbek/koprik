@@ -129,6 +129,28 @@ import Testing
         #expect(try await store.preferred()?.id == "gaming")
     }
 
+    /// A newer engine without Apple's toolkit must not take DirectX 12 away
+    /// from new bottles: the one with D3DMetal imported stays the default.
+    @Test func prefersTheEngineWithD3DMetalImported() async throws {
+        let scratch = try Scratch()
+        let store = EngineStore(paths: scratch.paths)
+        func capable(_ id: String, installed: Date, toolkit: Bool) async throws {
+            let engine = try await scratch.installFakeEngine(id: id)
+            var manifest = engine.manifest
+            manifest.d3dmetalCapable = true
+            manifest.installedAt = installed
+            try JSONFile.write(manifest, to: engine.directory.appending(path: Engine.manifestName))
+            guard toolkit else { return }
+            let external = engine.wineRoot.appending(path: "lib/external", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: external.appending(path: "D3DMetal.framework"), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: external.appending(path: "libd3dshared.dylib").path, contents: Data())
+        }
+        try await capable("with-toolkit", installed: Date(timeIntervalSince1970: 1_000), toolkit: true)
+        try await capable("newer-without", installed: Date(timeIntervalSince1970: 2_000), toolkit: false)
+        #expect(try await store.preferred()?.id == "with-toolkit")
+        #expect(EngineStore.preferred(among: []) == nil)
+    }
+
     @Test func readsBundledComponentVersions() throws {
         let scratch = try Scratch()
         let plist: [String: Any] = [

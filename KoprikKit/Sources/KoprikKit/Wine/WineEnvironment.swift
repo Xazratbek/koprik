@@ -9,7 +9,7 @@ public enum WineEnvironment {
     private static let scrubbedKeys: Set<String> = [
         "WINEPREFIX", "WINEARCH", "WINELOADER", "WINESERVER", "WINEDLLPATH",
         "WINEDLLOVERRIDES", "WINEDEBUG", "WINEESYNC", "WINEMSYNC", "WINEFSYNC",
-        "DXVK_HUD", "DXVK_ASYNC", "MTL_HUD_ENABLED", "ROSETTA_ADVERTISE_AVX", "D3DM_SUPPORT_DXR",
+        "DXVK_HUD", "DXVK_ASYNC", "MTL_HUD_ENABLED", "MTL_HUD_LOG_ENABLED", "ROSETTA_ADVERTISE_AVX", "D3DM_SUPPORT_DXR",
         "WINED3DMETAL", "MTL_DEBUG_LAYER", "DXMT_CONFIG", "DXMT_METALFX_SPATIAL_SWAPCHAIN", "DXVK_CONFIG_FILE",
         "D3DM_ENABLE_METALFX", "DXMT_ENABLE_NVEXT",
         // Windows reads it as "do not search the current folder for programs".
@@ -105,7 +105,11 @@ public enum WineEnvironment {
         if !dxmtConfig.isEmpty { environment["DXMT_CONFIG"] = dxmtConfig.joined(separator: ";") }
         if dlss { environment.merge(DLSS.environment(for: backend)) { _, new in new } }
 
-        if settings.metalHUD == true { environment["MTL_HUD_ENABLED"] = "1" }
+        if settings.metalHUD == true {
+            environment["MTL_HUD_ENABLED"] = "1"
+            // A line a second in the log, from which `PerformanceReport` measures the run.
+            environment["MTL_HUD_LOG_ENABLED"] = "1"
+        }
         if let hud = settings.dxvkHUD?.environmentValue { environment["DXVK_HUD"] = hud }
         if settings.dxvkAsync == true { environment["DXVK_ASYNC"] = "1" }
         if settings.advertiseAVX == true { environment["ROSETTA_ADVERTISE_AVX"] = "1" }

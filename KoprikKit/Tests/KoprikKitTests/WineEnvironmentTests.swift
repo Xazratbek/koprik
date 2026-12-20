@@ -20,7 +20,7 @@ import Testing
 
     @Test func plainSettingsAddNoTuningVariables() {
         let environment = build(LaunchSettings())
-        for key in ["WINEESYNC", "WINEMSYNC", "MTL_HUD_ENABLED", "DXVK_HUD", "D3DM_SUPPORT_DXR"] {
+        for key in ["WINEESYNC", "WINEMSYNC", "MTL_HUD_ENABLED", "MTL_HUD_LOG_ENABLED", "DXVK_HUD", "D3DM_SUPPORT_DXR"] {
             #expect(environment[key] == nil, "\(key) should be unset")
         }
     }
@@ -63,6 +63,7 @@ import Testing
             metalHUD: true, dxvkHUD: .partial, dxvkAsync: true, advertiseAVX: true, raytracing: true
         ))
         #expect(environment["MTL_HUD_ENABLED"] == "1")
+        #expect(environment["MTL_HUD_LOG_ENABLED"] == "1")
         #expect(environment["DXVK_HUD"] == "devinfo,fps,frametimes")
         #expect(environment["DXVK_ASYNC"] == "1")
         #expect(environment["ROSETTA_ADVERTISE_AVX"] == "1")
@@ -72,6 +73,7 @@ import Testing
     @Test func hudOffAndFalseTogglesStayUnset() {
         let environment = build(LaunchSettings(metalHUD: false, dxvkHUD: .off, raytracing: false))
         #expect(environment["MTL_HUD_ENABLED"] == nil)
+        #expect(environment["MTL_HUD_LOG_ENABLED"] == nil)
         #expect(environment["DXVK_HUD"] == nil)
         #expect(environment["D3DM_SUPPORT_DXR"] == nil)
     }

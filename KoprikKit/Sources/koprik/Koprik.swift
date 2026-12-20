@@ -7,7 +7,7 @@ struct Koprik: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "koprik",
         abstract: "Run Windows programs on macOS through Wine.",
-        subcommands: [Doctor.self, EngineCommand.self, BottleCommand.self, Run.self, FullScreen.self, Stop.self, Programs.self, Processes.self, Kill.self, Env.self, Links.self,
+        subcommands: [Doctor.self, EngineCommand.self, BottleCommand.self, Run.self, FullScreen.self, Stop.self, Programs.self, Processes.self, Kill.self, Env.self, Links.self, WinetricksCommand.self, Perf.self,
                       WatchBottle.self]
     )
 }
@@ -48,8 +48,17 @@ struct Doctor: AsyncParsableCommand {
                 let d3dmetal = engine.manifest.d3dmetalCapable ? ", D3DMetal-capable" : ""
                 print("Engine:      \(engine.id) (\(version)\(d3dmetal))")
                 let capabilities = Graphics.capabilities(of: engine)
+                if engine.manifest.d3dmetalCapable {
+                    print("  D3DMetal: \(capabilities.d3dmetal ? "imported" : "not imported (DirectX 12 needs it: koprik engine import-gptk)")")
+                }
                 let dlss = [capabilities.d3dmetalDLSS ? "D3DMetal" : nil, capabilities.dxmtDLSS ? "DXMT" : nil].compactMap { $0 }
                 print("  DLSS on MetalFX: \(dlss.isEmpty ? "not available" : dlss.joined(separator: ", "))")
+                let problems = EngineHealth.problems(in: engine)
+                if !problems.isEmpty {
+                    let features = EngineHealth.brokenFeatures(problems)
+                    print("  BROKEN: libraries it links to are missing on this Mac\(features.isEmpty ? "" : ", so no \(features.map(\.title).joined(separator: ", "))")")
+                    for problem in problems { print("    \(problem.library) needs \(problem.missing)") }
+                }
             }
         }
 
@@ -414,7 +423,14 @@ struct Run: AsyncParsableCommand {
         let file = URL(fileURLWithPath: (target as NSString).expandingTildeInPath)
         let launchTarget: LaunchTarget
         if FileManager.default.fileExists(atPath: file.path) {
-            launchTarget = .file(file, arguments: arguments)
+            // A program of the library started by its path keeps the settings saved for it.
+            if var program = await ProgramStore().program(startedBy: file, in: bottle) {
+                program.arguments += arguments
+                launchTarget = .program(program)
+                FileHandle.standardError.write(Data("Settings: those saved for \(program.name)\n".utf8))
+            } else {
+                launchTarget = .file(file, arguments: arguments)
+            }
         } else if let program = await ProgramStore().programs(in: bottle, includeHidden: true).first(where: {
             $0.id == target || $0.name.compare(target, options: .caseInsensitive) == .orderedSame
         }) {
@@ -470,7 +486,7 @@ struct Processes: AsyncParsableCommand {
         let processes = await BottleActivity.windowsProcesses()
         if processes.isEmpty { print("Nothing is running.") }
         for process in processes {
-            let memory = String(format: "%.0f MB", Double(process.residentBytes) / 1_048_576)
+            let memory = String(format: "%.0f MB", Double(process.memoryBytes) / 1_048_576)
             print("\(process.pid)\t\(process.cpuPercent)%\t\(memory)\t\(process.elapsed)\t\(process.name)")
         }
     }
@@ -518,7 +534,7 @@ struct Stop: AsyncParsableCommand {
             executable = match.mainExecutable(in: bottle)?.lastPathComponent ?? program
         }
         await Launcher(bottle: bottle, engine: engine).stop(programNamed: executable)
-        let stillRunning = await BottleActivity.isProcessRunning(named: executable)
+        let stillRunning = await BottleActivity.isProcessRunning(named: executable, in: bottle)
         print(stillRunning ? "\(executable) is still running" : "Closed \(executable)")
         if stillRunning { throw ExitCode.failure }
     }
@@ -604,5 +620,79 @@ final class ProgressReporter: @unchecked Sendable {
             "\r  \(megabytes(progress.receivedBytes))   "
         }
         FileHandle.standardError.write(Data(text.utf8))
+    }
+}
+
+struct WinetricksCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "winetricks",
+        abstract: "Install Windows components such as fonts and runtimes into a bottle.",
+        discussion: """
+        Runs winetricks unattended. In an isolated bottle every Windows program it \
+        starts runs inside the bottle's sandbox. Examples: corefonts, vcrun2022, d3dx9.
+        """
+    )
+
+    @Argument var bottle: String
+    @Argument(help: "winetricks verbs.") var verbs: [String]
+
+    func run() async throws {
+        let (bottle, engine) = try await resolve(bottleNamed: bottle)
+        let log = try await Winetricks().run(verbs: verbs, bottle: bottle, engine: engine)
+        print("Installed \(verbs.joined(separator: ", ")) in \(bottle.name). Log: \(log.path)")
+    }
+}
+
+struct Perf: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "perf",
+        abstract: "Show how a game ran: frame rate, hitches, GPU load and Metal memory.",
+        discussion: """
+        Reads what the Metal HUD recorded in the bottle's newest log that has it. To \
+        record, run the game with the Metal HUD on: koprik run <bottle> <game> --metal-hud
+        """
+    )
+
+    @Argument var bottle: String
+    @Argument(help: "A program from 'koprik programs': only its runs are read.") var program: String?
+    @Option(help: "Read this log file instead.") var log: String?
+
+    func run() async throws {
+        let (bottle, _) = try await resolve(bottleNamed: bottle)
+        let found: (report: PerformanceReport, log: URL)?
+        if let log {
+            let url = URL(fileURLWithPath: (log as NSString).expandingTildeInPath)
+            found = (try? Data(contentsOf: url)).flatMap { PerformanceReport(log: String(decoding: $0, as: UTF8.self)) }.map { ($0, url) }
+        } else {
+            var label = program
+            if let program, let match = await ProgramStore().programs(in: bottle, includeHidden: true).first(where: {
+                $0.id == program || $0.name.compare(program, options: .caseInsensitive) == .orderedSame
+            }) {
+                label = match.name
+            }
+            found = PerformanceReport.latest(in: bottle, label: label)
+        }
+        guard let (report, url) = found else {
+            print("No Metal HUD measurements found. Record one with: koprik run \(bottle.name) <game> --metal-hud")
+            throw ExitCode.failure
+        }
+        print("Log: \(url.path)")
+        print("Measured: \(report.seconds) s")
+        print(String(format: "Frame rate: %.1f FPS on average, %.1f at the slowest 1%% of frames, %.1f in the slowest second",
+                     report.averageFPS, report.onePercentLowFPS, report.worstSecondFPS))
+        print(String(format: "Frame time: %.1f ms median, %.1f ms worst, %d hitches (frames over 2.5 times the median and 50 ms)",
+                     report.medianFrameMilliseconds, report.worstFrameMilliseconds, report.hitches))
+        let limit = switch report.limit {
+        case .gpu: "limited by the GPU: a lower resolution, MetalFX or lighter graphics settings help"
+        case .cpu: "limited by the CPU side (game logic, Rosetta, Wine): GPU-heavy settings cost little"
+        case .frameCap: "held at the refresh rate or a frame cap"
+        }
+        print(String(format: "GPU: %.1f ms a frame, busy %.0f%% of it; ", report.averageGPUMilliseconds, report.gpuBusyPercent) + limit)
+        let memory = report.metalMemory
+        print(String(format: "Metal memory: %.0f MB at the start, %.0f MB at most, %.0f MB at the end (%+.0f MB a minute)",
+                     memory.first, memory.peak, memory.last, report.metalMemoryGrowthPerMinute))
+        if report.metalMemoryGrowthPerMinute > 500, memory.peak > 4096 {
+            print("Metal memory keeps climbing: the graphics backend is likely leaking (DXMT did with Sniper Ghost Warrior 3). Try D3DMetal.")
+        }
     }
 }

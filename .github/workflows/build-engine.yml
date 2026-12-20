@@ -48,7 +48,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "engine-v${{ inputs.version }}" \
+          # Tagged at the commit that was built, which need not be the default branch's.
+          gh release create "engine-v${{ inputs.version }}" --target "$GITHUB_SHA" \
             "$RUNNER_TEMP/engine/Libraries.tar.gz" \
             "$RUNNER_TEMP/engine/Libraries.tar.gz.sha256" \
             --title "Engine ${{ inputs.version }}" \

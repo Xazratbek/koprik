@@ -12,6 +12,7 @@
 # Environment overrides: WINECX_COMMIT, JOBS.
 set -euo pipefail
 
+SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 OUT=${1:-"$PWD/build/engine"}
 WINECX_REPO=https://github.com/dappermint/winecx.git
 WINECX_COMMIT=${WINECX_COMMIT:-9f3f6447844add700bc0dde650e4f398fd5f69ab}
@@ -20,6 +21,7 @@ DXVK_TAG=v1.10.3-20230507-repack
 MOLTENVK_VERSION=1.4.2
 MONO_VERSION=11.3.0
 GECKO_VERSION=2.47.4
+SDL2_VERSION=2.32.10
 RUNTIME_VERSION=${RUNTIME_VERSION:-0.1.0}
 JOBS=${JOBS:-$(( $(sysctl -n hw.ncpu) + 2 ))}
 X86_BREW=/usr/local/bin/brew
@@ -35,7 +37,7 @@ step "Checking Rosetta"
 arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
 
 step "Native tools (mingw-w64 for the Windows half)"
-brew install mingw-w64 ccache bison flex freetype pkgconf >/dev/null
+brew install mingw-w64 ccache bison flex freetype pkgconf cmake >/dev/null
 
 step "Intel Homebrew and x86_64 libraries"
 if [ ! -x "$X86_BREW" ]; then
@@ -43,6 +45,17 @@ if [ ! -x "$X86_BREW" ]; then
 fi
 arch -x86_64 "$X86_BREW" install "${X86_DEPS[@]}"
 X86_PREFIX=$(arch -x86_64 "$X86_BREW" --prefix)
+
+# Homebrew's sdl2 is sdl2-compat, a shim that opens SDL3 when it starts;
+# shipped alone, Wine finds no controllers. The engine gets the real SDL2.
+step "SDL2 $SDL2_VERSION"
+if [ ! -f "$WORK/sdl2/lib/libSDL2-2.0.0.dylib" ]; then
+  curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$SDL2_VERSION/SDL2-$SDL2_VERSION.tar.gz" | tar -xz
+  cmake -S "SDL2-$SDL2_VERSION" -B sdl2-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_INSTALL_PREFIX="$WORK/sdl2" -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF >/dev/null
+  cmake --build sdl2-build -j "$JOBS" >/dev/null
+  cmake --install sdl2-build >/dev/null
+fi
 
 step "Wine source ($WINECX_COMMIT)"
 if [ ! -d winecx ]; then
@@ -97,10 +110,45 @@ cp -R staging/opt/koprik-wine/{bin,lib,share} "$PKG/Wine/"
 ln -sf ../lib/wine/x86_64-unix/wine "$PKG/Wine/bin/wine64"
 
 # Runtime libraries Wine loads through @loader_path/../../ (the lib folder).
-for lib in libMoltenVK.dylib libSDL2-2.0.0.dylib libfreetype.6.dylib libgnutls.30.dylib; do
+for lib in libMoltenVK.dylib libfreetype.6.dylib libgnutls.30.dylib; do
   found=$(find "$X86_PREFIX/lib" "$X86_PREFIX/opt"/*/lib -maxdepth 1 -name "$lib" 2>/dev/null | head -1)
   [ -n "$found" ] && cp -L "$found" "$PKG/Wine/lib/"
 done
+cp -L "$WORK/sdl2/lib/libSDL2-2.0.0.dylib" "$PKG/Wine/lib/"
+# winegstreamer looks for its plugins in lib/gstreamer-1.0 (CrossOver sets
+# GST_PLUGIN_SYSTEM_PATH to ../../gstreamer-1.0 from itself).
+mkdir -p "$PKG/Wine/lib/gstreamer-1.0"
+cp -L "$X86_PREFIX"/lib/gstreamer-1.0/*.dylib "$PKG/Wine/lib/gstreamer-1.0/" 2>/dev/null || true
+
+step "Bundling the libraries those link to"
+# FreeType needs libpng, GnuTLS nettle and friends, winedmo FFmpeg,
+# winegstreamer GLib: copied in and linked relative to the engine (B44).
+bash "$SCRIPTS/bundle-dylibs.sh" "$PKG/Wine/lib" "$X86_PREFIX" "$PKG/Wine/lib"
+# Wine opens FreeType, GnuTLS, SDL2 and MoltenVK by file name, which dyld
+# looks up through the run paths of the library asking. Wine gives its own
+# only @loader_path/ (x86_64-unix); winecx-gptk adds the lib folder, and
+# without it they go unfound however they are bundled (B44).
+for so in "$PKG/Wine/lib/wine/x86_64-unix"/*.so; do
+  otool -l "$so" | grep -q 'path @loader_path/../../ (' && continue
+  chmod u+w "$so"
+  install_name_tool -add_rpath @loader_path/../../ "$so"
+  codesign --force --sign - "$so" 2>/dev/null || true
+done
+links=$(find "$PKG/Wine/bin" "$PKG/Wine/lib/wine/x86_64-unix" "$PKG/Wine/lib" -maxdepth 1 -type f -print0 \
+  | xargs -0 otool -L 2>/dev/null || true)
+links+=$'\n'$(find "$PKG/Wine/lib" -type f \( -name '*.dylib' -o -name '*.so' \) -print0 | xargs -0 otool -L 2>/dev/null || true)
+if grep -E "^[[:space:]]+($X86_PREFIX|/opt/homebrew)/" <<< "$links"; then
+  echo "error: the libraries above still link into Homebrew and would not load on other Macs" >&2
+  exit 1
+fi
+for so in win32u winebus secur32; do
+  otool -l "$PKG/Wine/lib/wine/x86_64-unix/$so.so" | grep -q 'path @loader_path/../../ (' \
+    || { echo "error: $so.so cannot reach lib/ through its run paths" >&2; exit 1; }
+done
+if strings "$PKG/Wine/lib/libSDL2-2.0.0.dylib" | grep -q sdl2-compat; then
+  echo "error: libSDL2 is the sdl2-compat shim, which needs an SDL3 the engine does not have" >&2
+  exit 1
+fi
 step "Wine Mono $MONO_VERSION and Wine Gecko $GECKO_VERSION"
 # Without them every new bottle stops at a "Wine Mono Installer" dialog
 # while it is created (and .NET programs and HTML views do not work).
